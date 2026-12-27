@@ -722,7 +722,7 @@ impl Core {
             if me.world_gen.load(Ordering::SeqCst) != g {
                 return;
             }
-            let w = me.world.lock().unwrap().take_if_changed();
+            let w = me.world.lock().unwrap().take_if_changed(Instant::now());
             if let Some(w) = w {
                 let _ = me.app.emit("bh:world-inputs", &w);
                 log("world_inputs", json!({ "seed": w.seed, "days": w.ledger.days.len(), "choices": w.choices.log.len() }));
@@ -730,8 +730,8 @@ impl Core {
         });
     }
 
-    /// The collector rewrites ledger.json about every 30 s while it runs (it emits a ledger only on
-    /// quit), and choices.json can change on disk: check their stamps every 30 s.
+    /// choices.json (and ledger.json) can change on disk: check their stamps every 30 s. Working time that waits to be sent
+    /// goes out then too.
     fn start_world_file_watch(self: &Arc<Self>) {
         let me = self.clone();
         let _ = std::thread::Builder::new().name("bh-world-files".into()).spawn(move || loop {
