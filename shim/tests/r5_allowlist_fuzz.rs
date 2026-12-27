@@ -1,11 +1,15 @@
 //! Round-5 fuzz for the shim's privacy edge (`allowlist::filter_hook`,
 //! `allowlist::filter_statusline`). Invented data only, seeded (BH_FUZZ_SEED, BH_FUZZ_ITERS).
 //!
-//! - Never panics on any input.
-//! - The output names only allowlisted keys, and a canary planted in a field that is not
-//!   read never reaches the output.
-//! - A canary in a closed-vocabulary field comes out as the mapped word, never as itself.
-//! - Filtering is idempotent: filtering the output changes nothing.
+//! Two canaries, because the allowlist trusts field names and validates values:
+//! - IDCANARY is id-shaped (letters, digits, underscores), so it MAY pass through an id
+//!   field that genuinely holds it; planted only in fields the shim never reads, it must
+//!   never reach the output.
+//! - TEXT holds a space and a slash, so no allowlisted validator accepts it; planted in
+//!   random values of every field, it must never reach the output either.
+//!
+//! Also: never panics, only allowlisted keys come out, closed vocabularies map to their
+//! fixed words, and filtering is idempotent.
 
 use busyholm_shim::allowlist::{filter_hook, filter_statusline};
 
@@ -29,20 +33,24 @@ fn seed() -> u64 {
     std::env::var("BH_FUZZ_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0xa110c)
 }
 
-const CANARY: &str = "BHCANARY_r5_fuzz_9f3a7c";
+const IDCANARY: &str = "BHCANARY_r5_fuzz_9f3a7c";
+const TEXT: &str = "BHCANARY r5/fuzz text";
 
 const HOOK_KEYS: &[&str] = &[
     "hook_event_name", "session_id", "agent_id", "prompt_id", "turn_id", "tool_use_id", "request_id",
     "tool_name", "host", "timestamp", "source", "reason", "notification_type", "error", "is_interrupt",
 ];
 
-/// A random JSON value, with the canary planted in strings half the time.
+/// A random JSON value; strings are TEXT half the time, id-shaped hex otherwise.
 fn random_value(rng: &mut Rng, depth: usize) -> serde_json::Value {
     match rng.below(if depth == 0 { 5 } else { 8 }) {
         0 => serde_json::Value::Null,
         1 => serde_json::json!(rng.below(2) == 0),
         2 => serde_json::json!(rng.next() as i64),
-        3 => serde_json::json!(if rng.below(2) == 0 { CANARY.to_string() } else { format!("v{:x}", rng.next()) }),
+        3 => {
+            let s = if rng.below(2) == 0 { TEXT.to_string() } else { format!("v{:x}", rng.next()) };
+            serde_json::json!(s)
+        }
         4 => serde_json::json!(rng.next() as f64 / 8.0),
         5 => {
             let n = rng.below(4);
@@ -78,53 +86,45 @@ fn random_hook(rng: &mut Rng) -> Vec<u8> {
     if rng.below(2) == 0 {
         m.insert("is_interrupt".into(), random_value(rng, 1));
     }
-    // Fields the shim must never read, with the canary inside.
-    m.insert("message".into(), serde_json::json!({"content": CANARY, "role": "user"}));
-    m.insert("tool_input".into(), serde_json::json!({"command": CANARY}));
-    m.insert("cwd".into(), serde_json::json!(format!("/Users/x/{CANARY}")));
-    m.insert("transcript_path".into(), serde_json::json!(CANARY));
-    m.insert("permission_mode".into(), serde_json::json!(CANARY));
+    // Fields the shim must never read, with the id-shaped canary inside.
+    m.insert("message".into(), serde_json::json!({"content": IDCANARY, "role": "user"}));
+    m.insert("tool_input".into(), serde_json::json!({"command": IDCANARY}));
+    m.insert("cwd".into(), serde_json::json!(format!("/Users/x/{IDCANARY}")));
+    m.insert("transcript_path".into(), serde_json::json!(IDCANARY));
+    m.insert("permission_mode".into(), serde_json::json!(IDCANARY));
     if rng.below(3) == 0 {
         // Not an object at all, or broken JSON.
         return match rng.below(3) {
-            0 => serde_json::to_vec(&serde_json::json!([1, 2, CANARY])).unwrap(),
-            1 => format!("{{\"hook_event_name\":\"SessionStart\",\"message\":\"{CANARY}\"}}").into_bytes(),
+            0 => serde_json::to_vec(&serde_json::json!([1, 2, IDCANARY])).unwrap(),
+            1 => format!("{{\"hook_event_name\":\"SessionStart\",\"message\":\"{IDCANARY}\"}}").into_bytes(),
             _ => (0..rng.below(32)).map(|_| rng.below(256) as u8).collect(),
         };
     }
     serde_json::to_vec(&serde_json::Value::Object(m)).unwrap()
 }
 
+/// Both canaries must be absent from the output; only the allowed keys may be present.
+fn check_output(bytes: &[u8], what: &str, allowed: &[&str]) -> serde_json::Value {
+    let text = String::from_utf8_lossy(bytes);
+    assert!(!text.contains(IDCANARY), "seed {:#x}: id canary leaked in {what}: {text}", seed());
+    assert!(!text.contains(TEXT), "seed {:#x}: text canary leaked in {what}: {text}", seed());
+    let v: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+    for k in v.as_object().unwrap().keys() {
+        assert!(allowed.contains(&k.as_str()), "seed {:#x}: unexpected key {k} in {what}", seed());
+    }
+    v
+}
+
 #[test]
-fn filter_hook_never_panics_and_never_leaks_the_canary() {
+fn filter_hook_never_panics_and_never_leaks_a_canary() {
     let mut rng = Rng(seed());
     for _ in 0..iters() {
         let input = random_hook(&mut rng);
         let out = std::panic::catch_unwind(|| filter_hook(&input)).expect("filter_hook panicked");
         let Some(bytes) = out else { continue };
-        let text = String::from_utf8_lossy(&bytes);
-        // The canary may only appear inside a value that passed an id/name validator.
-        // It holds underscores, which only the tool-name validator allows.
-        if text.contains(CANARY) {
-            let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            let obj = v.as_object().unwrap();
-            for (k, val) in obj {
-                if let Some(s) = val.as_str() {
-                    if s.contains(CANARY) {
-                        assert_eq!(k, "tool_name", "seed {:#x}: canary leaked through {k}", seed());
-                        assert!(s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b) || b == b'_'), "seed {:#x}: canary through tool_name unvalidated", seed());
-                    }
-                }
-            }
-        }
-        // Only allowlisted keys.
-        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        for k in v.as_object().unwrap().keys() {
-            assert!(HOOK_KEYS.contains(&k.as_str()), "seed {:#x}: unexpected key {k}", seed());
-        }
-        // Idempotent.
-        let again = filter_hook(&bytes);
-        match again {
+        let v = check_output(&bytes, "hook output", HOOK_KEYS);
+        // Idempotent: filtering the output changes nothing.
+        match filter_hook(&bytes) {
             Some(b2) => {
                 let v2: serde_json::Value = serde_json::from_slice(&b2).unwrap();
                 assert_eq!(v, v2, "seed {:#x}: not idempotent", seed());
@@ -135,24 +135,27 @@ fn filter_hook_never_panics_and_never_leaks_the_canary() {
 }
 
 #[test]
-fn closed_vocabularies_map_the_canary_to_a_fixed_word() {
-    for (event, field) in [
-        ("SessionStart", "source"),
-        ("SessionEnd", "reason"),
-        ("SubagentStop", "reason"),
-        ("Notification", "notification_type"),
-        ("StopFailure", "error"),
+fn closed_vocabularies_never_pass_the_canary_through() {
+    // reason and notification_type map to "other", error to "unknown"; an unknown source
+    // and host are dropped. The canary is id-shaped, so only the vocabulary check stops it.
+    for (event, field, mapped) in [
+        ("SessionEnd", "reason", Some("other")),
+        ("SubagentStop", "reason", Some("other")),
+        ("Notification", "notification_type", Some("other")),
+        ("StopFailure", "error", Some("unknown")),
+        ("SessionStart", "source", None),
     ] {
-        let body = format!(r#"{{"hook_event_name":"{event}","{field}":"{CANARY}"}}"#);
+        let body = format!(r#"{{"hook_event_name":"{event}","{field}":"{IDCANARY}"}}"#);
         let out = filter_hook(body.as_bytes()).expect("a body with an event name is sent");
-        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
-        let got = v.get(field).and_then(|x| x.as_str()).unwrap_or("");
-        assert_ne!(got, CANARY, "{event}.{field}: the canary passed through");
-        assert!(!got.is_empty(), "{event}.{field}: the mapped word is missing");
+        let v = check_output(&out, "vocabulary output", HOOK_KEYS);
+        match mapped {
+            Some(word) => assert_eq!(v.get(field).and_then(|x| x.as_str()), Some(word), "{event}.{field}"),
+            None => assert!(v.get(field).is_none(), "{event}.{field}: an unknown value must be dropped"),
+        }
     }
     // An unknown host is dropped, a known one kept.
-    let body = format!(r#"{{"hook_event_name":"SessionStart","host":"{CANARY}"}}"#);
-    let v: serde_json::Value = serde_json::from_slice(&filter_hook(body.as_bytes()).unwrap()).unwrap();
+    let body = format!(r#"{{"hook_event_name":"SessionStart","host":"{IDCANARY}"}}"#);
+    let v = check_output(&filter_hook(body.as_bytes()).unwrap(), "host output", HOOK_KEYS);
     assert!(v.get("host").is_none(), "an unknown host must be dropped");
     let body = r#"{"hook_event_name":"SessionStart","host":"cli"}"#;
     let v: serde_json::Value = serde_json::from_slice(&filter_hook(body.as_bytes()).unwrap()).unwrap();
@@ -182,13 +185,13 @@ fn filter_statusline_never_panics_and_keeps_only_the_windows() {
                         one.insert("used_percentage".into(), random_value(&mut rng, 1));
                         one.insert("resets_at".into(), random_value(&mut rng, 1));
                     }
-                    one.insert("extra".into(), serde_json::json!(CANARY));
+                    one.insert("extra".into(), serde_json::json!(IDCANARY));
                     limits.insert(w.into(), serde_json::Value::Object(one));
                 }
             }
             m.insert("rate_limits".into(), serde_json::Value::Object(limits));
-            m.insert("message".into(), serde_json::json!(CANARY));
-            m.insert("cwd".into(), serde_json::json!(CANARY));
+            m.insert("message".into(), serde_json::json!(IDCANARY));
+            m.insert("cwd".into(), serde_json::json!(IDCANARY));
             let mut bytes = serde_json::to_vec(&serde_json::Value::Object(m)).unwrap();
             if rng.below(4) == 0 {
                 bytes = (0..rng.below(32)).map(|_| rng.below(256) as u8).collect();
@@ -197,9 +200,7 @@ fn filter_statusline_never_panics_and_keeps_only_the_windows() {
         };
         let out = std::panic::catch_unwind(|| filter_statusline(&input)).expect("filter_statusline panicked");
         let Some(bytes) = out else { continue };
-        let text = String::from_utf8_lossy(&bytes);
-        assert!(!text.contains(CANARY), "seed {:#x}: canary leaked: {text}", seed());
-        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let v = check_output(&bytes, "statusline output", &["session_id", "rate_limits"]);
         let obj = v.as_object().unwrap();
         for k in obj.keys() {
             assert!(matches!(k.as_str(), "session_id" | "rate_limits"), "seed {:#x}: unexpected key {k}", seed());
