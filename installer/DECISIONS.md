@@ -19,7 +19,7 @@ Written 2026-10-12. Contract-level points are in `contracts/CHANGES.md` under "F
   bundle identifier it inherited (`__CFBundleIdentifier`, letters, digits, dots and hyphens only). See `app/README.md`, "From an alert to the agent".
 - Status line mode: forwards only complete `rate_limits` windows (a missing window is never 0%), runs the prior command with
   the same stdin bytes through `sh -c`, copies its stdout through unchanged and returns its exit code. A prior command killed by a signal gives 128 + signal. The POST runs on a side
-  thread; after the prior command ends the wrapper waits at most 250 ms for it, so a hung receiver cannot slow a redraw. `cmd /C` on Windows is untested.
+  thread; after the prior command ends the wrapper waits at most 250 ms for it, so a hung receiver cannot slow a redraw. On Windows the prior command runs in the shell Claude Code uses there: Git's `bash`, or `powershell.exe` with `--shell powershell`.
 
 ## Installer (`installer/`)
 - JSON span editor: strict `serde_json` validation first (comments, trailing commas, truncation refuse), then an offset scanner;
@@ -51,8 +51,20 @@ Written 2026-10-12. Contract-level points are in `contracts/CHANGES.md` under "F
   is not another folder. Nothing is moved between folders.
 - When a file cannot be written during an install, the entry recorded for it is taken back, because the file did not change.
 - The shim binary is copied to `<data>/bin/busyholm-hook` (0755) and removed with the last consent.
-- Known limits: Windows quoting and `commandWindows` are not done; reinstalling after the manifest was lost would add a second
-  set under a new tag (nothing detects entries of an unknown tag); the library does not read the real environment except via
+- Windows: Codex gives a hook's line to PowerShell or to `cmd`, so ours is `cmd /c "<shim>" hook --agent codex --owner <tag>`,
+  which both read the same, also with a space, bracket or accent in the path. `cmd` allows one quoted word only, so `--runtime`
+  is left out and the shim takes the `runtime.json` above its own folder. `commandWindows` is not needed.
+- Windows, a folder name Codex cannot take: no quoting reads the same in `cmd` and PowerShell for every name, and a name like
+  `x$(...)` would run. So Connect refuses Codex, and only Codex, when the path of the shim holds `$`, a backtick, `&`, `^` or
+  a curly double quote (`“ ” „`); `@` when it also holds a space; `(`, `,`, `;` or `=` when it holds none (`cmd` drops the
+  quotes then); or two `%`, since `%NAME%` is filled in and the names that exist can change. Found by running every sign of the
+  keyboard and the typographic ones in eight places of a name, in `cmd`, PowerShell 5.1 and 7 (December 2026). All others tried work.
+- Windows, the status line: Claude Code uses Git Bash, or without it PowerShell 7, or the PowerShell of Windows. Connect looks
+  for Git the same way and writes the line for that shell, and the shim runs the user's own line in the same one. A line that
+  uses PowerShell's `$input` runs only through the shim: that word anywhere in the line would take the input away from it.
+  `shim/tests/e2e_windows.rs` runs all of this in the real shells.
+- Known limits: on Windows a status line stays written for the shell that Connect found (see `app/README.md`); reinstalling after the
+  manifest was lost would add a second set under a new tag (nothing detects entries of an unknown tag); the library does not read the real environment except via
   `Layout::from_env_with(get)`.
 - `busyholm-installer` (a small CLI) is for previews and manual checks; with no folder flags it targets the real homes, and it
   writes only with `--yes`.

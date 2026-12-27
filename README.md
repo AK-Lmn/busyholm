@@ -30,7 +30,7 @@ Early software, version 0.1.
 | Platform | State |
 |---|---|
 | macOS | The first target. Builds are **unsigned and not notarised**, so Gatekeeper will warn on first launch. |
-| Windows | Compiles and has an acceptance script, but has not been run on a real Windows desktop. |
+| Windows | No download. It builds from source, and on GitHub's Windows Server 2025 its tests and a scripted first day of a user pass, on every change. What is missing there is in [`app/README.md`](app/README.md#known-limits-and-follow-ups). |
 | Linux | X11 only, experimental; the strip is withheld on window managers where click-through fails. Wayland has no strip yet (the details window is the fallback). |
 
 ## Install
@@ -45,6 +45,7 @@ You need these to build Busyholm yourself. The download above needs only macOS 1
 - Node.js 22.18 or newer and npm.
 - Rust 1.92 or newer. `rustup` is the easiest way.
 - Xcode Command Line Tools on macOS (`xcode-select --install`).
+- Python 3 for a release build.
 - Optional, for the browser tests only: `playwright-core` 1.64.0, `axe-core` 4.14.0 and a Chrome or Chromium install.
 
 If `cargo` is not on your PATH, `source tools/env.sh` adds the usual Homebrew and `~/.cargo` locations for the current shell.

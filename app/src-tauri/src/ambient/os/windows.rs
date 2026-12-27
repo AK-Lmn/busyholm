@@ -1,8 +1,7 @@
 //! Windows skip probes and helpers. Declared by hand (no extra `windows` crate features), all
 //! read-only: Busyholm never calls SetThreadExecutionState or PowerCreateRequest.
 //!
-//! Written from the documentation and compile-checked with `cargo xwin check`; not yet run on a
-//! real Windows desktop (see app/README.md).
+//! Proven by `app/tests/windows/ambient.ps1`, except the battery saver (see app/README.md).
 //! - Call or video: `CallNtPowerInformation(SystemExecutionState)` returns the OR of every thread's
 //!   execution state; `ES_DISPLAY_REQUIRED` is set while a video or call keeps the display on.
 //!   Busyholm sets none, so any display request is another app's.

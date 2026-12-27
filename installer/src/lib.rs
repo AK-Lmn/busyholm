@@ -47,6 +47,8 @@ pub enum InstallError {
     /// The part is recorded in `old`, in another folder than `now`.
     Elsewhere { old: PathBuf, now: PathBuf },
     ToolNotFound { dir: PathBuf },
+    /// Windows: the hook line of Codex cannot be written safely, because of `what` in the path of the data folder.
+    CodexFolder { what: String },
     PluginSource { detail: String },
     Foreign { path: PathBuf, detail: String },
     Verify { path: PathBuf, detail: String },
@@ -70,6 +72,7 @@ impl std::fmt::Display for InstallError {
             Manifest { detail } => write!(f, "install manifest: {detail}"),
             Elsewhere { old, now } => write!(f, "Busyholm is still connected in {}, so disconnect that before you connect {}.", old.display(), now.display()),
             ToolNotFound { dir } => write!(f, "{} does not exist; is the tool installed?", dir.display()),
+            CodexFolder { what } => write!(f, "Codex cannot be connected on this computer, because the path of Busyholm's data folder has {what} in it and Windows would read that as part of a command."),
             PluginSource { detail } => write!(f, "plugin source: {detail}"),
             Foreign { path, detail } => write!(f, "{}: {detail}", path.display()),
             Verify { path, detail } => write!(f, "internal check failed for {} ({detail}); nothing was written", path.display()),
@@ -264,8 +267,35 @@ impl Plan {
 // the installer
 // ---------------------------------------------------------------------------------------------
 
+/// What runs the command lines we write (a status line, a Codex hook).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shell {
+    /// `sh`: macOS and Linux.
+    Posix,
+    /// Windows with Git Bash, which Claude Code uses for a status line when it finds it.
+    GitBash,
+    /// Windows without it: Claude Code uses PowerShell.
+    PowerShell,
+}
+
+impl Shell {
+    /// Looks for Git Bash where Claude Code does: its own variable, beside `git` on the PATH, the usual folders.
+    fn detect() -> Shell {
+        if !cfg!(windows) {
+            return Shell::Posix;
+        }
+        let dir = |k: &str| std::env::var_os(k).map(PathBuf::from);
+        let beside_git = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).find(|d| d.join("git.exe").is_file()));
+        let found = dir("CLAUDE_CODE_GIT_BASH_PATH").is_some_and(|p| p.is_file())
+            || beside_git.and_then(|d| Some(d.parent()?.join("bin"))).is_some_and(|d| d.join("bash.exe").is_file())
+            || [("ProgramFiles", "Git"), ("LOCALAPPDATA", "Programs\\Git")].iter().any(|(k, git)| dir(k).is_some_and(|d| d.join(git).join("bin").join("bash.exe").is_file()));
+        if found { Shell::GitBash } else { Shell::PowerShell }
+    }
+}
+
 pub struct Installer {
     pub layout: Layout,
+    shell: Shell,
     clock: Box<dyn Fn() -> u64>,
 }
 
@@ -310,7 +340,11 @@ enum Spec {
 
 impl Installer {
     pub fn new(layout: Layout) -> Installer {
-        Installer { layout, clock: Box::new(now_ms) }
+        Installer { layout, shell: Shell::detect(), clock: Box::new(now_ms) }
+    }
+    pub fn with_shell(mut self, shell: Shell) -> Installer {
+        self.shell = shell;
+        self
     }
     pub fn with_clock(mut self, clock: Box<dyn Fn() -> u64>) -> Installer {
         self.clock = clock;
@@ -381,16 +415,49 @@ impl Installer {
 
     /// Codex: shell form (Codex has no `args` field), so every word is quoted. Codex trusts hooks by hash, so
     /// this text is deterministic for a given install.
+    fn codex_command(&self, tag: &str) -> String {
+        let shim = path_string(&self.layout.shim_path());
+        if self.shell == Shell::Posix {
+            let words = std::iter::once(shim).chain(self.hook_args("codex", tag));
+            return words.map(|w| fsio::shell_quote(&w)).collect::<Vec<_>>().join(" ");
+        }
+        // On Windows, Codex uses PowerShell or cmd. This runs in both, also with a space or a bracket in the path, but only
+        // with a single pair of quotes: so the helper finds the runtime file by itself, in the folder above its own.
+        // Some folder names still break it: see `codex_refusal`.
+        format!("cmd /c \"{shim}\" hook --agent codex --owner {tag}")
+    }
+
+    /// Why Codex cannot be connected here, if so. Its line has to read the same in `cmd` and in PowerShell, and no way of
+    /// quoting does that for every folder name. Each rule is from `shim/tests/e2e_windows.rs` or the list in DECISIONS.md.
+    pub fn codex_refusal(&self) -> Option<InstallError> {
+        if self.shell == Shell::Posix {
+            return None;
+        }
+        let shim = path_string(&self.layout.shim_path());
+        let quotes = ['\u{201c}', '\u{201d}', '\u{201e}'];
+        // `cmd` drops the quotes around a path without a space, and around one with a space and an `@`.
+        let bare = |c: char| !shim.contains(' ') && matches!(c, '(' | ',' | ';' | '=');
+        let at = |c: char| c == '@' && shim.contains(char::is_whitespace);
+        let bad = shim.chars().find(|&c| matches!(c, '$' | '`' | '&' | '^') || quotes.contains(&c) || bare(c) || at(c));
+        let what = match bad {
+            Some('@') => "\"@\" and a space".to_string(),
+            Some(c) => format!("\"{c}\""),
+            // `%NAME%` is filled in, and which names exist can change at any time.
+            None if shim.matches('%').count() > 1 => "two \"%\"".to_string(),
+            None => return None,
+        };
+        Some(InstallError::CodexFolder { what })
+    }
+
     fn codex_groups(&self, tag: &str) -> Vec<(String, J)> {
-        let shim = fsio::shell_quote(&path_string(&self.layout.shim_path()));
-        let rest = self.hook_args("codex", tag).iter().map(|w| fsio::shell_quote(w)).collect::<Vec<_>>().join(" ");
+        let command = self.codex_command(tag);
         CODEX_EVENTS
             .iter()
             .map(|ev| {
                 let short = matches!(*ev, "SessionEnd" | "Interrupt");
                 let handler = J::Obj(vec![
                     ("type".into(), J::Str("command".into())),
-                    ("command".into(), J::Str(format!("{shim} {rest}"))),
+                    ("command".into(), J::Str(command.clone())),
                     ("async".into(), J::Bool(true)),
                     ("timeout".into(), J::Num(if short { "3" } else { "5" }.into())),
                 ]);
@@ -400,7 +467,27 @@ impl Installer {
     }
 
     /// Disconnect takes out only a line with this text or with the hash in its record (`plan_config_remove`).
-    fn statusline_command(&self, tag: &str, replaced: Option<(&str, &str)>) -> String {
+    fn statusline_command(&self, shell: Shell, tag: &str, replaced: Option<(&str, &str)>) -> String {
+        if shell == Shell::PowerShell {
+            // PowerShell ends such a word at any of its single quotes, also the curly ones. Doubled, each is itself.
+            let q = |s: &str| {
+                let quote = |c| matches!(c, '\'' | '\u{2018}'..='\u{201b}');
+                format!("'{}'", s.chars().flat_map(|c| std::iter::repeat_n(c, if quote(c) { 2 } else { 1 })).collect::<String>())
+            };
+            let shim = q(&path_string(&self.layout.shim_path()));
+            let runtime = q(&path_string(&self.layout.runtime_path()));
+            let (prev, or_else) = match replaced {
+                // `--shell` says what the saved command was written for.
+                Some((sha, cmd)) => (
+                    format!(" --prev-file {} --shell powershell", q(&path_string(&self.layout.backup_path(sha)))),
+                    // As text, like `eval` below: a `using` line or a `param` cannot stand inside a block. A command with
+                    // `$input` only runs through the helper: here the input would be gone.
+                    if ["$input", "${input}"].iter().any(|v| cmd.to_ascii_lowercase().contains(v)) { String::new() } else { format!(" else {{ Invoke-Expression {} }}", q(cmd)) },
+                ),
+                None => (String::new(), String::new()),
+            };
+            return format!("if (Test-Path -LiteralPath {shim}) {{ & {shim} statusline --runtime {runtime}{prev} --owner {tag} }}{or_else}");
+        }
         let shim = fsio::shell_quote(&path_string(&self.layout.shim_path()));
         let mut parts = vec![
             shim.clone(),
@@ -495,6 +582,9 @@ impl Installer {
             self.plan_config_install(&mut m, &tag, &path, &self.layout.claude_dir, claude, &mut files, &mut recheck)?;
         }
         if want(Component::CodexHooks) {
+            if let Some(e) = self.codex_refusal() {
+                return Err(e);
+            }
             let spec = Spec::Hooks {
                 id: "codex-hooks",
                 tool: InstallTool::Codex,
@@ -584,10 +674,10 @@ impl Installer {
                     parts.push((spec, ch, None));
                 }
                 Spec::Status { .. } => {
-                    let make = |replaced: Option<(&str, &str)>| self.statusline_command(tag, replaced);
+                    let make = |replaced: Option<(&str, &str)>| self.statusline_command(self.shell, tag, replaced);
                     let si = ops::install_statusline(src, doc, &st, tag, &make, path)?;
                     // A wrapper without a record is a copy from another folder. Nothing here can put the user's own back.
-                    let wraps = doc.root.last("statusLine").is_some_and(|(_, m)| src[m.value.start()..m.value.end()].contains("--prev-cmd"));
+                    let wraps = doc.root.last("statusLine").is_some_and(|(_, m)| src[m.value.start()..m.value.end()].contains("--prev-file"));
                     if si.changes.unchanged > 0 && wraps && !m.entries.iter().any(|e| e.target == InstallTarget::ClaudeStatusline) {
                         let detail = "it already has a Busyholm status line around your own that Busyholm has no record of; put your own back in this file first. Nothing was changed";
                         return Err(InstallError::StatusLineUnsupported { path: path.to_path_buf(), detail: detail.into() });
@@ -1010,9 +1100,11 @@ impl Installer {
                     // A record with a replaced line was made when we wrote ours: its hash is enough, also when the data
                     // folder has moved since. One without may have been made from a line that was there already.
                     let prev = replaced.as_deref().and_then(ops::statusline_command);
-                    let ours = self.statusline_command(tag, sha.as_deref().zip(prev.as_deref()));
+                    // On Windows it may have been written for the other shell: Git came or went since.
+                    let ours = [self.shell, Shell::GitBash, Shell::PowerShell].map(|shell| self.statusline_command(shell, tag, sha.as_deref().zip(prev.as_deref())));
                     let now = doc.root.last("statusLine").and_then(|(_, m)| ops::statusline_command(&text[m.value.start()..m.value.end()]));
-                    if now != Some(ours) && !(sha.is_some() && ops::statusline_hash(&text, &doc) == owned.map(|o| o.sha256.clone())) {
+                    let known = now.is_some_and(|now| ours.contains(&now));
+                    if !known && !(sha.is_some() && ops::statusline_hash(&text, &doc) == owned.map(|o| o.sha256.clone())) {
                         kept.push(e.id.clone());
                         let saved = sha.as_deref().map(|s| format!(" What you had there when you connected is saved until then in {}.", self.layout.backup_path(s).display()));
                         kept_notes.push(format!("the status line there differs from what Busyholm would write now, because it was edited, an older copy came back or Busyholm's folder moved, so it was left in place. Your own command may be inside it: put only your own command there, or remove the status line if nothing in it is yours, then disconnect again.{}", saved.unwrap_or_default()));
@@ -1148,7 +1240,7 @@ impl Installer {
                 self.save_manifest(&f.manifest_after)?;
             }
             // Another program can save during backups, earlier files or the temporary write.
-            // Recheck right before rename or removal. There is no shared lock with the agent.
+            // Recheck right before every try to rename or remove. There is no shared lock with the agent.
             let recheck = || {
                 if fsio::read_regular(&f.path)? != f.old {
                     return Err(InstallError::ChangedDuringApply { path: f.path.clone() });
@@ -1166,8 +1258,7 @@ impl Installer {
                     }
                 }
                 None => {
-                    recheck()?;
-                    fsio::remove_file(&f.path)?;
+                    fsio::remove_file_checked(&f.path, recheck)?;
                     if f.target == InstallTarget::ShimBinary {
                         if let Some(dir) = f.path.parent() {
                             let _ = std::fs::remove_dir(dir);
@@ -1765,6 +1856,30 @@ fn clean_known_subdir(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn every_try_checks_the_file_first() {
+        use std::cell::Cell;
+        let path = Path::new("x");
+        let busy = |code| std::io::Error::from_raw_os_error(code);
+        // The check itself may meet the lock; and a change that shows up between two tries ends them.
+        let (checks, tries) = (Cell::new(0), Cell::new(0));
+        let check = || {
+            checks.set(checks.get() + 1);
+            match checks.get() {
+                1 => Err(io_err(path, busy(32))),
+                2 | 3 => Ok(()),
+                _ => Err(InstallError::ChangedDuringApply { path: path.into() }),
+            }
+        };
+        let refused = fsio::patient(path, check, || {
+            tries.set(tries.get() + 1);
+            Err(busy(5))
+        });
+        assert!(matches!(refused, Err(InstallError::ChangedDuringApply { .. })), "{refused:?}");
+        assert_eq!((checks.get(), tries.get()), (4, 2));
+    }
 
     #[test]
     fn an_agent_save_after_backup_survives_the_install() {

@@ -89,3 +89,100 @@ jobs:
       - name: Run app tests
         run: cargo test --locked --features collector --no-fail-fast
         working-directory: app/src-tauri
+
+  # Windows has no download yet. These jobs keep true what app/README.md says works there.
+  windows:
+    name: ${{ matrix.part }} (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [test, app]
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Run npm tests
+        if: matrix.part == 'test'
+        run: npm ci && npm test && npm run test:wp06
+      - name: Run Rust workspace tests
+        if: matrix.part == 'test'
+        run: cargo test --workspace --locked -- --test-threads=1
+      - name: Run Codex collector tests
+        if: matrix.part == 'test'
+        run: cargo test --locked
+        working-directory: collector-codex
+      - name: Run app script tests
+        if: matrix.part == 'app'
+        run: npm run test:scripts
+        working-directory: app
+      - name: Put the pages together that the app embeds
+        if: matrix.part == 'app'
+        run: npm run assemble
+        working-directory: app
+      - name: Run app tests
+        if: matrix.part == 'app'
+        run: cargo test --locked --features collector --no-fail-fast
+        working-directory: app/src-tauri
+
+  # The app itself on the desktop of the runner: real windows, real clicks, invented agents.
+  windows-desktop:
+    name: desktop (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Build the app
+        shell: bash
+        run: |
+          npm ci
+          (cd world/art && npm ci)
+          node app/scripts/assemble-frontend.mjs --build-real
+          cargo build --locked -p busyholm-shim
+          cd app/src-tauri && cargo build --locked --features collector
+      - name: The strip
+        shell: pwsh
+        run: ./app/tests/windows/acceptance.ps1 -Binary app/src-tauri/target/debug/busyholm.exe -OutDir "$env:RUNNER_TEMP/strip"
+      - name: The ambient scene
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./app/tests/windows/ambient.ps1 -Binary app/src-tauri/target/debug/busyholm.exe -OutDir "$env:RUNNER_TEMP/ambient"
+      - name: The strip at 150%
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          powershell -File app/tests/windows/scale.ps1 -Percent 150
+          if ($LASTEXITCODE) { exit 1 }
+          ./app/tests/windows/acceptance.ps1 -Binary app/src-tauri/target/debug/busyholm.exe -OutDir "$env:RUNNER_TEMP/strip-150"
+      - name: The first day of a user, at 150% as well
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: ./app/tests/windows/first-day.ps1 -Binary app/src-tauri/target/debug/busyholm.exe -OutDir "$env:RUNNER_TEMP/day"

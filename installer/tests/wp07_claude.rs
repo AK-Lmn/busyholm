@@ -185,25 +185,30 @@ fn user_keys_added_between_two_consents_survive_disconnect_all() {
     assert_eq!(parse(&sb.read_settings()), serde_json::json!({"model": "claude-opus-5"}));
 }
 
+/// An absolute path of this system.
+fn abs(path: &str) -> String {
+    format!("{}{path}", if cfg!(windows) { "C:" } else { "" })
+}
+
 #[test]
 fn claude_config_dir_is_respected() {
     use busyholm_installer::Layout;
     let home = std::path::Path::new("/home/someone");
     let env = |k: &str| match k {
-        "CLAUDE_CONFIG_DIR" => Some("/custom/claude".to_string()),
-        "CODEX_HOME" => Some("/custom/codex".to_string()),
+        "CLAUDE_CONFIG_DIR" => Some(abs("/custom/claude")),
+        "CODEX_HOME" => Some(abs("/custom/codex")),
         _ => None,
     };
     let l = Layout::from_env_with(home, "/data/busyholm".into(), &env);
-    assert_eq!(l.claude_settings(), std::path::PathBuf::from("/custom/claude/settings.json"));
-    assert_eq!(l.codex_hooks(), std::path::PathBuf::from("/custom/codex/hooks.json"));
+    assert_eq!(l.claude_settings(), std::path::PathBuf::from(abs("/custom/claude/settings.json")));
+    assert_eq!(l.codex_hooks(), std::path::PathBuf::from(abs("/custom/codex/hooks.json")));
     let none = |_: &str| None;
     let d = Layout::from_env_with(home, "/data/busyholm".into(), &none);
     assert_eq!(d.claude_settings(), std::path::PathBuf::from("/home/someone/.claude/settings.json"));
     assert_eq!(d.codex_hooks(), std::path::PathBuf::from("/home/someone/.codex/hooks.json"));
     assert_eq!(d.opencode_plugin(), std::path::PathBuf::from("/home/someone/.config/opencode/plugins/busyholm.js"));
-    let xdg = |k: &str| (k == "XDG_CONFIG_HOME").then(|| "/xdg/config".to_string());
-    assert_eq!(Layout::from_env_with(home, "/d".into(), &xdg).opencode_plugin(), std::path::PathBuf::from("/xdg/config/opencode/plugins/busyholm.js"));
+    let xdg = |k: &str| (k == "XDG_CONFIG_HOME").then(|| abs("/xdg/config"));
+    assert_eq!(Layout::from_env_with(home, "/d".into(), &xdg).opencode_plugin(), std::path::PathBuf::from(abs("/xdg/config/opencode/plugins/busyholm.js")));
     let relative = |k: &str| (k == "CLAUDE_CONFIG_DIR").then(|| "relative/dir".to_string());
     assert_eq!(Layout::from_env_with(home, "/d".into(), &relative).claude_dir, std::path::PathBuf::from("/home/someone/.claude"), "a relative override is ignored");
 }

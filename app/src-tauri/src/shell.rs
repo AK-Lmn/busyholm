@@ -668,8 +668,11 @@ impl Core {
             .visible_on_all_workspaces(true)
             // Focus after prepare_ambient, which first remembers the frontmost app (macOS).
             .focused(false)
-            .initialization_script(self.boot_script("ambient"))
-            .build();
+            .initialization_script(self.boot_script("ambient"));
+        // The shadow of a window without a frame takes a border inside it, where the desktop shows through.
+        #[cfg(windows)]
+        let r = r.shadow(false);
+        let r = r.build();
         match r {
             Ok(w) => {
                 set_frame(&w, b, s);
@@ -1291,6 +1294,7 @@ fn bh_close(window: WebviewWindow, core: CoreState<'_>) {
             let _ = c.app.run_on_main_thread(move || c2.close_ambient());
         }
         "strip" => {}
+        // Not at once: Tauri puts this in the queue of the event loop, so the page's own command has ended by then.
         _ => {
             let _ = window.destroy();
         }

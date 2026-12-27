@@ -89,7 +89,9 @@ When Busyholm opens for the first time it shows a short setup:
 2. You choose what to connect: Claude Code, Codex, and (optionally) the Claude Code status line for the usage sky.
 3. It shows you the exact changes it will make to those tools' settings files. Nothing changes until you confirm.
 4. If you connected Codex, Codex asks you once to approve the new hooks (with `/hooks` in Codex).
-5. You choose where the island strip sits, and you are done.
+5. It asks whether to start from your past activity. This is optional, and off until you tick it: Busyholm then reads the
+   Claude Code and Codex logs of the last 30 days on your Mac once and keeps only counts, never the text.
+6. You choose where the island strip sits, and you are done.
 
 You can change any of this later in Settings. Disconnect all takes out what Busyholm added and says so when something has to
 stay, for example its status line when the saved copy of your earlier one is missing or damaged, or when its command

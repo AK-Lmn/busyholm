@@ -42,7 +42,9 @@ try {
   }
 
   // Generate third-party notices offline (Rust crates, npm packages, Fraunces OFL) so tauri.release.conf.json can bundle them.
-  run("python3", ["tools/verify/run.py", "licenses"], repoRoot);
+  // The installers of Python for Windows name it `python`, and there it reads files in the system's old code page
+  // unless told otherwise.
+  run(process.platform === "win32" ? "python" : "python3", ["tools/verify/run.py", "licenses"], repoRoot, { ...process.env, PYTHONUTF8: "1" });
 
   // The shim and sidecar live in the root cargo workspace.
   run(
@@ -57,8 +59,9 @@ try {
   mkdirSync(join(tauriDir, "binaries"), { recursive: true });
   copyFileSync(built, join(tauriDir, "binaries", shimSidecarName(target)));
 
-  const tauri = join(appRoot, "node_modules", ".bin", "tauri");
-  run(tauri, tauriBuildArgs({ target, bundles: flag("--bundles"), crossWindows: cross }), appRoot, releaseEnv);
+  // Not `.bin/tauri`: on Windows that is a script for a shell, which cannot be started like a program.
+  const tauri = join(appRoot, "node_modules", "@tauri-apps", "cli", "tauri.js");
+  run(process.execPath, [tauri, ...tauriBuildArgs({ target, bundles: flag("--bundles"), crossWindows: cross })], appRoot, releaseEnv);
 
   const targetReleaseDir = join(tauriDir, "target", target, "release");
   verifyBundle(targetReleaseDir, { os });

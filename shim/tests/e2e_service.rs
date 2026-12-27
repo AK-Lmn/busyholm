@@ -2,7 +2,6 @@
 //! REAL collector service (the one the sidecar and the app run), which routes them by `X-Busyholm-Agent`
 //! to the real Claude and Codex adapters. Nothing is mocked except the agents themselves.
 //! Every content field carries a canary; no canary byte may appear in any output or any file.
-#![cfg(unix)]
 
 use collector::{Clock, CollectorInput, CollectorOutput, EventBus, SystemClock};
 use serde_json::Value;

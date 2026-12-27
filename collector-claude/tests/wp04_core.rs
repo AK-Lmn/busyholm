@@ -310,15 +310,20 @@ fn registry_account_and_host_flow_into_later_events() {
 
 // ---- data root ----------------------------------------------------------------------------
 
+/// An absolute path of this system.
+fn abs(path: &str) -> String {
+    format!("{}{path}", if cfg!(windows) { "C:" } else { "" })
+}
+
 #[test]
 fn claude_config_dir_overrides_the_default_root() {
     let home = Path::new("/home/u");
     assert_eq!(ClaudeConfig::resolve(home, None).root, Path::new("/home/u/.claude"));
     assert_eq!(ClaudeConfig::resolve(home, Some("")).root, Path::new("/home/u/.claude"));
     assert_eq!(ClaudeConfig::resolve(home, Some("  ")).root, Path::new("/home/u/.claude"));
-    assert_eq!(ClaudeConfig::resolve(home, Some("/data/claude-work")).root, Path::new("/data/claude-work"));
+    assert_eq!(ClaudeConfig::resolve(home, Some(&abs("/data/claude-work"))).root, Path::new(&abs("/data/claude-work")));
     assert_eq!(ClaudeConfig::resolve(home, Some("relative/dir")).root, Path::new("/home/u/.claude"), "a relative override is ignored");
-    assert_eq!(ClaudeConfig::resolve(home, Some("/data/claude ")).root, Path::new("/data/claude "), "spaces are kept, as the installer does");
+    assert_eq!(ClaudeConfig::resolve(home, Some(&abs("/data/claude "))).root, Path::new(&abs("/data/claude ")), "spaces are kept, as the installer does");
 }
 
 #[test]

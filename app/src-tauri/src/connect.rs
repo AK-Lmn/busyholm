@@ -100,7 +100,7 @@ pub struct PartStatus {
     /// in the words [`Connector::preview_connect`] refuses with.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub elsewhere: Option<String>,
-    /// Set when this build does not offer the part at all (it can still be disconnected if installed).
+    /// Set when the part cannot be installed here at all (it can still be disconnected if installed).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unavailable_reason: Option<String>,
 }
@@ -192,10 +192,10 @@ impl Connector {
                     part,
                     connected: entry.is_some(),
                     pending_review: entry.is_some_and(|e| e.state == InstallState::PendingReview),
-                    available: self.part_dir(part).is_dir() && self.offered(part),
+                    available: self.part_dir(part).is_dir() && self.unavailable(part).is_none(),
                     path: self.display(&entry.map_or_else(|| self.layout().path_of(part.component()), |e| PathBuf::from(&e.path))),
                     elsewhere: self.layout().elsewhere(part.component(), &manifest).map(|e| self.err(e)),
-                    unavailable_reason: (!self.offered(part)).then(|| OPENCODE_UNAVAILABLE.to_string()),
+                    unavailable_reason: self.unavailable(part),
                 }
             })
             .collect();
@@ -214,8 +214,8 @@ impl Connector {
             Some(s) if s.shim_binary.is_file() => s,
             _ => return Err(HELPER_MISSING.into()),
         };
-        if parts.iter().any(|p| !self.offered(*p)) {
-            return Err(OPENCODE_UNAVAILABLE.into());
+        if let Some(why) = parts.iter().find_map(|p| self.unavailable(*p)) {
+            return Err(why);
         }
         let comps: Vec<Component> = parts.iter().map(|p| p.component()).collect();
         let plan = self.installer().plan_install(&comps, sources).map_err(|e| self.err(e))?;
@@ -229,9 +229,13 @@ impl Connector {
         Ok(self.keep(plan, false))
     }
 
-    /// False for a part this build does not offer to install.
-    fn offered(&self, part: Part) -> bool {
-        part != Part::OpencodePlugin || self.opencode_offered
+    /// Why a part cannot be installed here: this build does not offer it, or the path of the data folder rules it out.
+    fn unavailable(&self, part: Part) -> Option<String> {
+        match part {
+            Part::OpencodePlugin if !self.opencode_offered => Some(OPENCODE_UNAVAILABLE.into()),
+            Part::CodexHooks => self.installer().codex_refusal().map(|e| self.err(e)),
+            _ => None,
+        }
     }
 
     fn keep(&mut self, plan: Plan, install: bool) -> Preview {
@@ -451,7 +455,7 @@ mod tests {
         let d = shim_candidates(None, exe.clone(), true);
         assert_eq!(d.len(), 3);
         assert!(d[1].ends_with(format!("target/debug/busyholm-hook{}", std::env::consts::EXE_SUFFIX)));
-        assert!(d[2].to_string_lossy().contains("target/release"));
+        assert!(d[2].ends_with(format!("target/release/busyholm-hook{}", std::env::consts::EXE_SUFFIX)));
         assert_eq!(shim_candidates(Some("/x/hook".into()), exe.clone(), true), vec![PathBuf::from("/x/hook")], "an override stands alone");
         assert_eq!(shim_candidates(Some(String::new()), exe, false).len(), 1, "an empty override is ignored");
         assert!(shim_candidates(None, None, false).is_empty());
