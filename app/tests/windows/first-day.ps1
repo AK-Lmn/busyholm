@@ -67,6 +67,21 @@ public static class BhDay {
     }, IntPtr.Zero);
     return found;
   }
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int l, t, r, b; }
+  [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr m);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetMenuStringW(IntPtr m, uint i, System.Text.StringBuilder s, int n, uint f);
+  [DllImport("user32.dll")] static extern bool GetMenuItemRect(IntPtr w, IntPtr m, uint i, out RECT r);
+  // The place of an item in the open menu of a process, or null.
+  public static int[] MenuItem(uint process, string text) {
+    IntPtr w = Find(process, null, "#32768"), m;
+    if (w == IntPtr.Zero || SendMessageTimeout(w, 0x1E1, IntPtr.Zero, IntPtr.Zero, 2, 2000, out m) == IntPtr.Zero) return null;   // MN_GETHMENU
+    for (uint i = 0; i < GetMenuItemCount(m); i++) {
+      System.Text.StringBuilder s = new System.Text.StringBuilder(200); GetMenuStringW(m, i, s, 200, 0x400);
+      RECT r;
+      if (s.ToString().Replace("&", "") == text && GetMenuItemRect(IntPtr.Zero, m, i, out r)) return new int[] { r.l, r.t, r.r, r.b };
+    }
+    return null;
+  }
   // Does the thread of this window still take messages?
   public static bool Answers(IntPtr h) { IntPtr r; return SendMessageTimeout(h, 0, IntPtr.Zero, IntPtr.Zero, 2, 2000, out r) != IntPtr.Zero; }
 }
@@ -204,11 +219,10 @@ function Tray([bool]$right) {
 }
 function Tray-Menu([string]$item) {
   Tray $true
-  $c = New-Object System.Windows.Automation.PropertyCondition $AE::ControlTypeProperty, $Kinds::MenuItem
-  $e = Wait-For 5 { $h = [BhDay]::Find($script:Proc.Id, [NullString]::Value, '#32768'); if ($h -eq [IntPtr]::Zero) { return }; $AE::FromHandle($h).FindAll($Scope::Descendants, $c) | Where-Object { $_.Current.Name -eq $item } | Select-Object -First 1 }
-  if (-not $e) { Picture ('no menu item ' + $item); throw "no '$item' in the tray menu" }
-  $r = $e.Current.BoundingRectangle; Picture ('menu ' + $item)
-  [BhDay]::Click([int]($r.X + 40), [int]($r.Y + $r.Height / 2), $false)
+  $r = Wait-For 5 { [BhDay]::MenuItem($script:Proc.Id, $item) }
+  if (-not $r) { Picture ('no menu item ' + $item); throw "no '$item' in the tray menu" }
+  Start-Sleep -Milliseconds 200; Picture ('menu ' + $item)
+  [BhDay]::Click($r[0] + 40, [int](($r[1] + $r[3]) / 2), $false)
 }
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $NoticeKey = 'HKCU:\Software\Classes\AppUserModelId\dev.busyholm.desktop'
