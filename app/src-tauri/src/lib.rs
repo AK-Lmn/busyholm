@@ -9,6 +9,7 @@ pub mod collector_link;
 pub mod connect;
 pub mod fullscreen;
 pub mod geometry;
+pub mod history_link;
 pub mod hooks_link;
 pub mod hub;
 pub mod idle;

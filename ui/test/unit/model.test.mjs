@@ -124,3 +124,14 @@ test('a live answer updates both windows after the clock moves back', () => {
   assert.equal(M.acceptSnapshot({ ...answered, t: now - 5000 }, { ...answered, t: now + 1 }, now), true, 'newest, a moment ahead');
   assert.equal(M.acceptSnapshot({ ...answered, t: now + 1 }, { ...answered, t: now - 100 }, now), false, 'older, after one a moment ahead');
 });
+
+test('the history import is shown as counts, and only when there is one', () => {
+  assert.equal(M.historyCounts(null), null);
+  assert.equal(M.historyCounts({ backfill: null }), null);
+  assert.equal(M.historyCounts({ backfill: { imported_at: 1, days: {} } }), null);
+  const c = (turns, sessions, working_seconds) => ({ turns, sessions, working_seconds });
+  const some = M.historyCounts({ backfill: { imported_at: 1, days: { '2026-10-01': { claude: c(1000, 3, 7200), codex: c(234, 1, 3600) }, '2026-10-02': { codex: c(1, 0, 1800) } } } });
+  assert.deepEqual(some, { days: 2, turns: 1235, sessions: 4, hours: 4 });
+  assert.equal(M.historyText(some), '2 days, 1,235 finished turns, 4 sessions, 4 hours of work');
+  assert.equal(M.historyText({ days: 1, turns: 1, sessions: 1, hours: 1 }), '1 day, 1 finished turn, 1 session, 1 hour of work');
+});

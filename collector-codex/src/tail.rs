@@ -207,7 +207,7 @@ pub(crate) fn absolute(path: &Path) -> Result<PathBuf, AdapterError> {
     Ok(path)
 }
 
-pub(crate) fn rollout_name(path: &Path) -> bool {
+pub fn rollout_name(path: &Path) -> bool {
     path.file_name().and_then(|name| name.to_str()).is_some_and(|name|
         name.starts_with("rollout-") && name.ends_with(".jsonl") && name.len() > "rollout-.jsonl".len())
 }

@@ -143,10 +143,12 @@ export function buildLayout(world: World | null, seedFallback = 11): Layout {
   const site = structures.find((s) => s.status === 'building') ?? null;
 
   // trees in the gaps, seeded per world (the art kit's goldens use the same mix)
-  const occ = occupied(structures);
+  // The Founders' Stone may come late, so it must not change which trees grow: it only takes those in its own place.
+  const stone = structures.filter((s) => s.id === 'founders_stone');
+  const occ = occupied(structures.filter((s) => s.id !== 'founders_stone'));
   occ.push([bell.x - 8, bell.x + 8]);
   const r = rng(hash(seed, 4401));
-  const trees: Scenery[] = [];
+  let trees: Scenery[] = [];
   const ids = ['tree/broad/0', 'tree/conifer/0', 'tree/broad/1', 'tree/conifer/1', 'tree/broad/2', 'bush/1', 'bush/0'];
   let x = range(r, 10, 30);
   while (x < CANON_W - 10) {
@@ -160,6 +162,12 @@ export function buildLayout(world: World | null, seedFallback = 11): Layout {
       if (!behind) occ.push([x - half, x + half]);
     }
     x += orchard ? range(r, 34, 46) : range(r, 38, 92);
+  }
+
+  if (stone.length) {
+    const place = occupied(stone);
+    trees = trees.filter((t) => free(t.x, (t.id.startsWith('bush') ? 6 : 12) * (t.behind ? 0.4 : 1), place));
+    occ.push(...place);
   }
 
   const decorations: Scenery[] = [];

@@ -23,6 +23,8 @@ pub struct RealCollector {
     pub skip_flush: Arc<AtomicBool>,
     /// Where each agent's hooks come from; read by the shell when a click asks for the agent.
     pub apps: crate::agent_apps::AgentApps,
+    /// The opt-in history import; it reads through this run's collector.
+    pub history: Option<crate::history_link::HistoryLink>,
 }
 
 impl RealCollector {
@@ -31,11 +33,16 @@ impl RealCollector {
         use std::hash::{BuildHasher, Hasher};
         let mut h = std::collections::hash_map::RandomState::new().build_hasher();
         h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
-        RealCollector { data_dir, seed: h.finish() as u32, hooks: None, skip_flush: Arc::new(AtomicBool::new(false)), apps: Default::default() }
+        RealCollector { data_dir, seed: h.finish() as u32, hooks: None, skip_flush: Arc::new(AtomicBool::new(false)), apps: Default::default(), history: None }
     }
 
     pub fn with_hooks(mut self, hooks: crate::hooks_link::HooksLink) -> Self {
         self.hooks = Some(hooks);
+        self
+    }
+
+    pub fn with_history(mut self, history: crate::history_link::HistoryLink) -> Self {
+        self.history = Some(history);
         self
     }
 
@@ -73,6 +80,10 @@ impl Collector for RealCollector {
             let hooks_sender = sender.clone();
             link.attach(Box::new(move |tool, status| hooks_sender.hooks(tool, status).is_ok()));
         }
+        if let Some(history) = &self.history {
+            let (roots, clock, counted) = (roots.clone(), clock.clone(), sender.clone());
+            history.attach(Arc::new(move |first, stop, progress| sidecar::history::import(&roots, clock.as_ref(), first, stop, progress)), Arc::new(move |days| counted.history(days).is_ok()));
+        }
         let apps = self.apps.clone();
         let origins = look_up_aside(move |agents, o| apps.record(agents, crate::platform::agent_app(o.parent, o.app.as_deref())));
         std::thread::scope(|s| {
@@ -99,6 +110,9 @@ impl Collector for RealCollector {
             done.store(true, Ordering::SeqCst);
             if let Some(link) = &self.hooks {
                 link.detach();
+            }
+            if let Some(history) = &self.history {
+                history.detach();
             }
             r.map_err(|e| format!("collector: {}", e.kind()))
         })

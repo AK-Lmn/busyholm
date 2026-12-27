@@ -12,6 +12,7 @@
 import * as core from "./core.js";
 import { h, fill, announce, applyAppearance } from "./dom.js";
 import { icon } from "./icons.js";
+import * as M from "./model.js";
 import { TOOL_NAME, SPECIES, SPECIES_NAME, DEFAULT_SPECIES } from "./model.js";
 
 const $ = (id) => document.getElementById(id);
@@ -770,6 +771,29 @@ function buildAmbient() {
   ];
 }
 
+const HISTORY =
+  "Reads the Claude Code and Codex logs of the 30 days before your island started, on this computer, and keeps only counts: finished turns, sessions and working time. No text, names or projects. The island gets a Founders' Stone and some materials, once.";
+let past = { state: "off" };
+let pastCounts = null;
+
+function renderHistory() {
+  const input = $(idFor("privacy.history_backfill"));
+  const files = past.total ? " " + past.done.toLocaleString("en-US") + " of " + past.total.toLocaleString("en-US") + " logs so far." : "";
+  const done = pastCounts || past.state === "done";
+  // What was counted stays: nothing on the island is ever taken away.
+  if (done) input.checked = true;
+  input.disabled = !!done;
+  $(input.id + "-d").textContent = done
+    ? "Done. " + (pastCounts ? M.historyText(pastCounts) + " are on the Founders' Stone." : "")
+    : past.state === "reading"
+      ? "Reading in the background." + files + " Switch it off to stop; then nothing is kept."
+      : past.state === "nothing"
+        ? "There was no finished turn in the logs of those 30 days, so nothing was added."
+        : past.state === "failed"
+          ? "The import did not finish, so nothing was added. Switch it on to try again."
+          : HISTORY;
+}
+
 function buildPrivacy() {
   const errEl = h("div.actions-error", { id: "delete-everything-error" });
   const delBtn = h("button.btn.danger", { type: "button", id: "delete-everything" }, icon("warning"), h("span", { text: "Delete everything" }));
@@ -795,10 +819,11 @@ function buildPrivacy() {
       },
     });
   });
+  const history = switchRow("privacy.history_backfill", "Import past activity", HISTORY, { after: () => renderHistory() });
   return [
     note("Busyholm reads your agents' activity logs and transcripts to count events and never keeps, shows or sends their text. No outbound network connections; loopback only."),
     group(
-      switchRow("privacy.history_backfill", "Import past activity (counts only)", "Not available in this version.", { disabled: true }),
+      history,
     ),
     h("div.actions", null, errEl, delBtn),
   ];
@@ -941,6 +966,12 @@ async function start() {
     syncAll(false);
   });
   core.onConnectStatus((st) => setConnect(st));
+  const setPast = (p) => ((past = p || past), renderHistory());
+  const setWorld = (w) => ((pastCounts = M.historyCounts(w && w.ledger)), renderHistory());
+  core.onHistory(setPast);
+  core.onWorldInputs(setWorld);
+  core.history().then(setPast);
+  core.getWorldInputs().then(setWorld);
 
   const [settings, status] = await Promise.all([core.getSettings(), core.connectStatus()]);
   if (settings && typeof settings === "object") {

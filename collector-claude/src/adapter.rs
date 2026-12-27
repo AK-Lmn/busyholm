@@ -79,6 +79,41 @@ struct TailEntry {
     reader: TranscriptReader,
 }
 
+/// The transcripts below a Claude data root, of sessions and of their subagents.
+pub fn transcripts(fsx: &Fsx, root: &Path) -> Vec<(PathBuf, FileRole)> {
+    let projects = root.join("projects");
+    let mut found: Vec<(PathBuf, FileRole)> = Vec::new();
+    let agent_files = |dir: &Path, out: &mut Vec<(PathBuf, FileRole)>| {
+        if let Ok(items) = fsx.read_dir(dir) {
+            for it in items.into_iter().filter(|i| i.is_file) {
+                if let Some(stem) = it.name.strip_suffix(".jsonl").and_then(|s| s.strip_prefix("agent-")) {
+                    out.push((dir.join(&it.name), FileRole::Subagent { agent_id: stem.to_string() }));
+                }
+            }
+        }
+    };
+    if let Ok(pdirs) = fsx.read_dir(&projects) {
+        for pd in pdirs.into_iter().filter(|i| i.is_dir) {
+            let pdir = projects.join(&pd.name);
+            let Ok(items) = fsx.read_dir(&pdir) else { continue };
+            for it in items {
+                if it.is_file && it.name.ends_with(".jsonl") {
+                    found.push((pdir.join(&it.name), FileRole::Main));
+                } else if it.is_dir {
+                    let sub = pdir.join(&it.name).join("subagents");
+                    agent_files(&sub, &mut found);
+                    if let Ok(runs) = fsx.read_dir(&sub.join("workflows")) {
+                        for run in runs.into_iter().filter(|r| r.is_dir) {
+                            agent_files(&sub.join("workflows").join(&run.name), &mut found);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
 /// Everything except the identity hash source, so tests can drive it with a fake clock.
 pub struct ClaudeCore {
     pub stats: CoreStats,
@@ -250,36 +285,7 @@ impl ClaudeCore {
     }
 
     fn discover(&mut self, now_ms: u64) {
-        let projects = self.cfg.root.join("projects");
-        let mut found: Vec<(PathBuf, FileRole)> = Vec::new();
-        let agent_files = |fsx: &Fsx, dir: &Path, out: &mut Vec<(PathBuf, FileRole)>| {
-            if let Ok(items) = fsx.read_dir(dir) {
-                for it in items.into_iter().filter(|i| i.is_file) {
-                    if let Some(stem) = it.name.strip_suffix(".jsonl").and_then(|s| s.strip_prefix("agent-")) {
-                        out.push((dir.join(&it.name), FileRole::Subagent { agent_id: stem.to_string() }));
-                    }
-                }
-            }
-        };
-        if let Ok(pdirs) = self.fsx.read_dir(&projects) {
-            for pd in pdirs.into_iter().filter(|i| i.is_dir) {
-                let pdir = projects.join(&pd.name);
-                let Ok(items) = self.fsx.read_dir(&pdir) else { continue };
-                for it in items {
-                    if it.is_file && it.name.ends_with(".jsonl") {
-                        found.push((pdir.join(&it.name), FileRole::Main));
-                    } else if it.is_dir {
-                        let sub = pdir.join(&it.name).join("subagents");
-                        agent_files(&self.fsx, &sub, &mut found);
-                        if let Ok(runs) = self.fsx.read_dir(&sub.join("workflows")) {
-                            for run in runs.into_iter().filter(|r| r.is_dir) {
-                                agent_files(&self.fsx, &sub.join("workflows").join(&run.name), &mut found);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let found = transcripts(&self.fsx, &self.cfg.root);
         let mut present = HashSet::new();
         for (path, role) in found {
             let Ok(meta) = self.fsx.metadata(&path) else { continue };
