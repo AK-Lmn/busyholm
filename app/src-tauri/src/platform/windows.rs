@@ -1,5 +1,5 @@
-//! Windows (windows-rs). Written on macOS and compile-checked only (`cargo xwin check`); the
-//! acceptance script `app/tests/windows/acceptance.ps1` is what proves it on a real desktop.
+//! Windows (windows-rs). `app/tests/windows/acceptance.ps1` proves it on a real desktop, in CI on every pull request
+//! (Windows Server 2025, one display, 100% and 150%).
 //!
 //! - Strip: topmost, never activating, kept out of Alt+Tab with `WS_EX_TOOLWINDOW`, on top of the
 //!   `WS_EX_NOACTIVATE` that Tauri sets for `focusable(false)`.
@@ -49,7 +49,8 @@ use crate::fullscreen::{windows_display_fullscreen, IRect, Notification, WinWind
 use crate::geometry::{MonitorInfo, PRect};
 
 /// The idle trigger stays off until a per-display fullscreen check is verified here (Revision 1).
-/// The check below is written from the documentation and has not run on a real Windows desktop.
+/// `acceptance.ps1` test 4 proves the check below, with two displays as well (not in CI); turning the trigger on is a
+/// decision of its own.
 pub const IDLE_TRIGGER_VERIFIED: bool = false;
 
 /// Private AppBar callback message (`WM_APP + 0x42`), sent to the strip HWND by the shell.

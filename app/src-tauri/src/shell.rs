@@ -1291,6 +1291,7 @@ fn bh_close(window: WebviewWindow, core: CoreState<'_>) {
             let _ = c.app.run_on_main_thread(move || c2.close_ambient());
         }
         "strip" => {}
+        // Not at once: Tauri puts this in the queue of the event loop, so the page's own command has ended by then.
         _ => {
             let _ = window.destroy();
         }
