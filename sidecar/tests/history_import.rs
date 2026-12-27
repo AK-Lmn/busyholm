@@ -212,6 +212,59 @@ fn a_codex_fork_does_not_take_the_turns_of_its_origin_in_either_file_order() {
     }
 }
 
+fn shuffled<T: Clone>(items: &[T], seed: u32) -> Vec<T> {
+    let mut out = items.to_vec();
+    let mut state = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    for i in (1..out.len()).rev() {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let j = (state as usize) % (i + 1);
+        out.swap(i, j);
+    }
+    out
+}
+
+#[test]
+fn seeded_codex_logs_count_once_in_any_file_order() {
+    let turn = |hour: u32, minute: u32, id: &str| [
+        codex(&format!("2026-10-11T{hour:02}:{minute:02}:00.000Z"), "task_started", id),
+        codex(&format!("2026-10-11T{hour:02}:{:02}:00.000Z", minute + 1), "token_count", ""),
+        codex(&format!("2026-10-11T{hour:02}:{:02}:00.000Z", minute + 3), "task_complete", id),
+    ];
+    let origin: Vec<String> = [header("2026-10-11T09:00:00.000Z", "")].into_iter().chain(turn(9, 1, "cx1")).chain(turn(9, 6, "cx2")).collect();
+    let independent: Vec<String> = [header("2026-10-11T10:00:00.000Z", "")].into_iter().chain(turn(10, 1, "cx4")).collect();
+    let mut fork = vec![header("2026-10-11T09:10:00.000Z", r#","parent_thread_id":"p""#)];
+    fork.extend(origin.iter().cloned().chain(turn(9, 20, "cx3")));
+    let main: Vec<String> = (0..2).flat_map(|i| [user(&format!("2026-10-10T1{i}:00:00.000Z")), answer(&format!("2026-10-10T1{i}:05:00.000Z"), &format!("cm{i}"), END)]).collect();
+    let mut aside = main.clone();
+    aside.extend([user("2026-10-10T13:00:00.000Z"), answer("2026-10-10T13:01:00.000Z", "cown", END)]);
+
+    let pieces = [("origin", origin), ("fork", fork), ("independent", independent)];
+    let write_home = |name: String, order: &[(&str, Vec<String>)]| {
+        let h = Home::new(&name);
+        h.write("claude/projects/-invented/s1.jsonl", &main);
+        h.write("claude/projects/-invented/s1/subagents/agent-copy.jsonl", &aside);
+        for (place, (label, lines)) in order.iter().enumerate() {
+            h.write(&format!("codex/sessions/2026/10/11/rollout-{place:02}-{label}.jsonl"), lines);
+        }
+        h
+    };
+    let once = write_home("seed-once".into(), &pieces).read();
+    let [turns, _, sessions, _, sub] = numbers(&once, "2026-10-11", Tool::Codex);
+    assert_eq!((turns, sessions, sub), (3, 2, 1), "the corpus itself is not empty");
+
+    for seed in 0..24 {
+        let order = shuffled(&pieces, seed);
+        let days = write_home(format!("seed-order-{seed}"), &order).read();
+        assert_eq!(days, once, "order seed {seed}");
+    }
+    for seed in 24..48 {
+        let twice: Vec<_> = pieces.iter().chain(pieces.iter()).cloned().collect();
+        let order = shuffled(&twice, seed);
+        let days = write_home(format!("seed-twice-{seed}"), &order).read();
+        assert_eq!(days, once, "twice seed {seed}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn one_unreadable_log_alone_is_counted_and_leaves_no_days() {
