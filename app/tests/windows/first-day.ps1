@@ -47,6 +47,26 @@ public static class BhDay {
     System.Threading.Thread.Sleep(50);
     for (int i = vk.Length - 1; i >= 0; i--) keybd_event(vk[i], 0, 2, UIntPtr.Zero);
   }
+  delegate bool Each(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Each f, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, System.Text.StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, System.Text.StringBuilder s, int n);
+  // The window of a process that is on the screen, by its title or by its class. (The tree of UI Automation leaves out
+  // menus and windows without a place in the taskbar.)
+  public static IntPtr Find(uint process, string title, string cls) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+      uint pid; GetWindowThreadProcessId(h, out pid);
+      if (pid != process || !IsWindowVisible(h)) return true;
+      System.Text.StringBuilder t = new System.Text.StringBuilder(200), c = new System.Text.StringBuilder(200);
+      GetWindowTextW(h, t, 200); GetClassNameW(h, c, 200);
+      if ((title != null && t.ToString() != title) || (cls != null && c.ToString() != cls)) return true;
+      found = h; return false;
+    }, IntPtr.Zero);
+    return found;
+  }
   // Does the thread of this window still take messages?
   public static bool Answers(IntPtr h) { IntPtr r; return SendMessageTimeout(h, 0, IntPtr.Zero, IntPtr.Zero, 2, 2000, out r) != IntPtr.Zero; }
 }
@@ -117,10 +137,7 @@ function Event([string]$name, [scriptblock]$that = { $true }, [double]$seconds =
   return Wait-For $seconds { @(Read-Log) | Select-Object -Skip $script:Seen | Where-Object { $_.event -eq $name -and (& $that $_.data) } | Select-Object -First 1 }
 }
 function Window([string]$title, [double]$seconds = 15) {
-  $c = New-Object System.Windows.Automation.AndCondition @(
-    (New-Object System.Windows.Automation.PropertyCondition $AE::ProcessIdProperty, $script:Proc.Id),
-    (New-Object System.Windows.Automation.PropertyCondition $AE::NameProperty, $title))
-  return Wait-For $seconds { $AE::RootElement.FindFirst($Scope::Children, $c) }
+  return Wait-For $seconds { $h = [BhDay]::Find($script:Proc.Id, $title, [NullString]::Value); if ($h -ne [IntPtr]::Zero) { $AE::FromHandle($h) } }
 }
 function Find($window, [string]$name, $kind, [double]$seconds = 15) {
   $c = New-Object System.Windows.Automation.PropertyCondition $AE::IsEnabledProperty, $true
@@ -188,8 +205,7 @@ function Tray([bool]$right) {
 function Tray-Menu([string]$item) {
   Tray $true
   $c = New-Object System.Windows.Automation.PropertyCondition $AE::ControlTypeProperty, $Kinds::MenuItem
-  $menu = New-Object System.Windows.Automation.PropertyCondition $AE::ClassNameProperty, '#32768'
-  $e = Wait-For 5 { $m = $AE::RootElement.FindFirst($Scope::Children, $menu); if (-not $m) { return }; $m.FindAll($Scope::Descendants, $c) | Where-Object { $_.Current.Name -eq $item } | Select-Object -First 1 }
+  $e = Wait-For 5 { $h = [BhDay]::Find($script:Proc.Id, [NullString]::Value, '#32768'); if ($h -eq [IntPtr]::Zero) { return }; $AE::FromHandle($h).FindAll($Scope::Descendants, $c) | Where-Object { $_.Current.Name -eq $item } | Select-Object -First 1 }
   if (-not $e) { Picture ('no menu item ' + $item); throw "no '$item' in the tray menu" }
   $r = $e.Current.BoundingRectangle; Picture ('menu ' + $item)
   [BhDay]::Click([int]($r.X + 40), [int]($r.Y + $r.Height / 2), $false)

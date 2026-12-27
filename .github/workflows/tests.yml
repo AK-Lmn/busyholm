@@ -175,10 +175,6 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: ./app/tests/windows/ambient.ps1 -Binary app/src-tauri/target/debug/busyholm.exe -OutDir "$env:RUNNER_TEMP/ambient"
-      - name: The first day of a user
-        if: ${{ !cancelled() }}
-        shell: powershell
-        run: ./app/tests/windows/first-day.ps1 -Binary app/src-tauri/target/debug/busyholm.exe -OutDir "$env:RUNNER_TEMP/day"
       - name: The strip at 150%
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -186,3 +182,7 @@ jobs:
           powershell -File app/tests/windows/scale.ps1 -Percent 150
           if ($LASTEXITCODE) { exit 1 }
           ./app/tests/windows/acceptance.ps1 -Binary app/src-tauri/target/debug/busyholm.exe -OutDir "$env:RUNNER_TEMP/strip-150"
+      - name: The first day of a user, at 150% as well
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: ./app/tests/windows/first-day.ps1 -Binary app/src-tauri/target/debug/busyholm.exe -OutDir "$env:RUNNER_TEMP/day"
