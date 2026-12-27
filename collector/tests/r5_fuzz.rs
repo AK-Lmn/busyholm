@@ -125,14 +125,15 @@ fn work_spans_split_at_the_local_midnight_in_every_time_zone() {
     }
 }
 
-/// One random record, in the window or near its edges.
-fn random_record(rng: &mut Rng) -> Record {
+/// One random record, in the window or near its edges. The end id is unique per file
+/// (real ids are hashes of unique message or turn ids), so distinct turns never collide.
+fn random_record(rng: &mut Rng, file: usize) -> Record {
     let at = rng.range(BASE - 40 * DAY_MS, BASE + 5 * DAY_MS);
     let kind = match rng.below(4) {
         0 => Kind::Prompt,
         1 => Kind::Work,
-        2 => Kind::End(rng.below(8)),
-        _ => Kind::Interrupted(rng.below(8)),
+        2 => Kind::End(rng.next() ^ (file as u64) << 32),
+        _ => Kind::Interrupted(rng.next() ^ (file as u64) << 32),
     };
     Record { at, kind }
 }
@@ -150,7 +151,11 @@ fn run_files(cal: Arc<FixedCalendar>, files: &[Vec<Record>], mains: &[bool], too
 }
 
 #[test]
-fn the_tally_is_invariant_under_file_order_and_copies() {
+fn the_tally_is_invariant_under_file_order_and_verbatim_copies() {
+    // Real copies are verbatim: a resumed or forked session writes the same lines again,
+    // with the same ids and the same times, so the first copy counts on the same day
+    // whatever order the files are read in. (A same id at two different times would count
+    // on the first-read file's day; the import never feeds that order - see the report.)
     let mut rng = Rng(seed() ^ 0xbeef_cafe);
     for _ in 0..iters() {
         let off = OFFSETS[rng.below(OFFSETS.len() as u64) as usize];
@@ -161,30 +166,61 @@ fn the_tally_is_invariant_under_file_order_and_copies() {
         let mut tools = Vec::new();
         for f in 0..n {
             // Records of one file, sorted by time as an append-only log is.
-            let mut recs: Vec<Record> = (0..1 + rng.below(6)).map(|_| random_record(&mut rng)).collect();
+            let mut recs: Vec<Record> = (0..1 + rng.below(6)).map(|_| random_record(&mut rng, f)).collect();
             recs.sort_by_key(|r| r.at);
             files.push(recs);
             mains.push(rng.below(4) != 0);
             tools.push(if rng.below(2) == 0 { Tool::Claude } else { Tool::Codex });
-            let _ = f;
         }
-        let forward: Vec<usize> = (0..n).collect();
+        // Some files are verbatim copies of an earlier one (a resumed or forked session).
+        let copies = rng.below(3) as usize;
+        for c in 0..copies {
+            let src = rng.below(files.len() as u64) as usize;
+            files.push(files[src].clone());
+            mains.push(mains[src]);
+            tools.push(tools[src]);
+            let _ = c;
+        }
+        let total = files.len();
+        let forward: Vec<usize> = (0..total).collect();
         let mut backward = forward.clone();
         backward.reverse();
+        let mut shuffled = forward.clone();
+        for i in (1..total).rev() {
+            let j = rng.below((i + 1) as u64) as usize;
+            shuffled.swap(i, j);
+        }
         let a = run_files(cal.clone(), &files, &mains, &tools, &forward);
         let b = run_files(cal.clone(), &files, &mains, &tools, &backward);
+        let c = run_files(cal.clone(), &files, &mains, &tools, &shuffled);
         assert_eq!(a, b, "seed {:#x} offset {off}: file order changed the counts", seed());
-        // Every file twice (a resumed or forked session writes its lines again): same counts.
-        let mut doubled = files.clone();
-        doubled.extend(files.iter().cloned());
-        let mut dmains = mains.clone();
-        dmains.extend(mains.iter().cloned());
-        let mut dtools = tools.clone();
-        dtools.extend(tools.iter().cloned());
-        let order: Vec<usize> = (0..2 * n).collect();
-        let c = run_files(cal.clone(), &doubled, &dmains, &dtools, &order);
-        assert_eq!(a, c, "seed {:#x} offset {off}: copies changed the counts", seed());
+        assert_eq!(a, c, "seed {:#x} offset {off}: file order changed the counts", seed());
+        // Without the copies the counts are the same: a copy adds nothing.
+        let plain: Vec<usize> = (0..n).collect();
+        let d = run_files(cal.clone(), &files[..n], &mains[..n], &tools[..n], &plain);
+        assert_eq!(a, d, "seed {:#x} offset {off}: verbatim copies changed the counts", seed());
     }
+}
+
+#[test]
+fn a_same_id_at_two_times_counts_once_on_the_first_read_day() {
+    // The designed property: the end dedup is first-copy-wins by (tool, id). Pinning it
+    // here because the import's file order is what keeps real data safe (Codex rollout
+    // names sort by creation time; Claude copies are verbatim lines).
+    let cal = Arc::new(FixedCalendar(0));
+    let mut tally = Tally::new(cal, UNTIL).unwrap();
+    let mut first = Thread::new(Tool::Codex, true);
+    let mut second = Thread::new(Tool::Codex, true);
+    let early = BASE - 10 * DAY_MS;
+    let late = BASE - 2 * DAY_MS;
+    tally.add(&mut first, Record { at: early, kind: Kind::End(42) });
+    tally.add(&mut second, Record { at: late, kind: Kind::End(42) });
+    let days = tally.finish();
+    let total: u32 = days.values().map(|t| t.get(&Tool::Codex).map_or(0, |c| c.turns)).sum();
+    assert_eq!(total, 1, "the same id counts once");
+    assert_eq!(days.values().find(|t| t.contains_key(&Tool::Codex)).map(|t| t[&Tool::Codex].turns), Some(1));
+    assert!(days.contains_key(&cal.day(early)), "the first-read copy's day holds the turn");
+    assert!(!days.contains_key(&cal.day(late)), "the later copy adds nothing");
 }
 
 fn random_event(rng: &mut Rng, now: u64) -> AgentEvent {
