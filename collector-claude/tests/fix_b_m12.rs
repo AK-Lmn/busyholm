@@ -4,10 +4,10 @@ use common::*;
 use std::fs::{File, FileTimes, OpenOptions};
 use std::io::Write;
 use std::path::Path;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use busyholm_contracts::agent_event::EventKind;
-use collector_claude::adapter::{ClaudeConfig, ClaudeCore, ACTIVE_MS, DISCOVERY_MS, OLD_PER_PASS};
+use collector_claude::adapter::{ClaudeConfig, ClaudeCore, ACTIVE_MS, DISCOVERY_MS, LIST_MS, OLD_PER_PASS};
 use collector_claude::fsx::Fsx;
 use serde_json::json;
 
@@ -141,4 +141,50 @@ fn a_long_history_is_looked_at_in_turns_and_a_session_that_goes_on_is_still_foun
     modified(&new, NOW);
     pass(&mut core);
     assert_eq!(core.stats.bad_lines, 5, "a new file is looked at in the next pass");
+}
+
+#[test]
+fn a_folder_is_listed_again_only_after_a_file_came_or_went_or_after_a_minute() {
+    let scratch = Scratch::new("listed-once");
+    let folder = scratch.join("projects/synthetic");
+    // An hour from now, so that the folders have long been as they are.
+    let start = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64 + 3_600_000;
+    let line = |path: &Path| {
+        std::thread::sleep(Duration::from_millis(50)); // the clock of the disk ticks every few milliseconds
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"not-json\n").unwrap();
+        modified(path, start);
+    };
+    line(&folder.join("one.jsonl"));
+    let (fsx, spy) = Fsx::with_spy();
+    let mut core = ClaudeCore::new(ClaudeConfig { root: scratch.path().into() }, fsx);
+    let mut at = start;
+    // Asking for the time of the folder is one look at it, listing it a second one.
+    let mut listed = |core: &mut ClaudeCore, later: u64| {
+        at += later;
+        let before = spy.paths().len();
+        core.poll(at, &test_id);
+        spy.paths()[before..].iter().filter(|p| **p == folder).count() > 1
+    };
+    assert!(listed(&mut core, 0));
+    assert!(!listed(&mut core, DISCOVERY_MS));
+    append(&folder.join("one.jsonl"), b"not-json\n", start + 1);
+    assert!(!listed(&mut core, DISCOVERY_MS), "a session that goes on changes its file, not the folder");
+    assert_eq!(core.stats.bad_lines, 2);
+
+    line(&folder.join("two.jsonl"));
+    assert!(listed(&mut core, DISCOVERY_MS));
+    assert_eq!(core.stats.bad_lines, 3, "a new session is found in the next pass");
+    line(&folder.join("two/subagents/agent-a.jsonl"));
+    assert!(listed(&mut core, DISCOVERY_MS));
+    assert_eq!(core.stats.bad_lines, 4, "so is its first subagent");
+    line(&folder.join("two/subagents/workflows/run/agent-b.jsonl"));
+    assert!(listed(&mut core, DISCOVERY_MS));
+    assert_eq!(core.stats.bad_lines, 5, "and one of a workflow");
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::remove_file(folder.join("one.jsonl")).unwrap();
+    assert!(listed(&mut core, DISCOVERY_MS));
+
+    assert!(!listed(&mut core, DISCOVERY_MS));
+    assert!(listed(&mut core, LIST_MS), "some disks do not tell");
 }

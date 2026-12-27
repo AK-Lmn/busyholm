@@ -15,7 +15,7 @@ use busyholm_contracts::common::Confidence;
 use serde_json::Value;
 
 use crate::dedup::Dedup;
-use crate::fsx::{self, Fsx};
+use crate::fsx::{self, DirItem, Fsx};
 use crate::hooks::{map_hook, request_of, text, MAX_BODY};
 use crate::pending::Draft;
 use crate::process::{may_be_claude, same_process_start, ProcInfo, ProcessTracker};
@@ -40,6 +40,9 @@ pub const MAX_RESUME_TAILS: usize = 128;
 /// `DISCOVERY_MS` was most of what an idle Busyholm cost. New files, files followed before and files of a registered
 /// session are looked at in every pass.
 pub const OLD_PER_PASS: usize = 256;
+/// The folders are listed again when one of them has changed, and this often in any case.
+pub const LIST_MS: u64 = 60_000;
+const SETTLED_MS: u64 = 10_000;
 const REGISTRY_MAX_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone)]
@@ -86,37 +89,62 @@ struct TailEntry {
 
 /// The transcripts below a Claude data root, of sessions and of their subagents.
 pub fn transcripts(fsx: &Fsx, root: &Path) -> Vec<(PathBuf, FileRole)> {
-    let projects = root.join("projects");
-    let mut found: Vec<(PathBuf, FileRole)> = Vec::new();
-    let agent_files = |dir: &Path, out: &mut Vec<(PathBuf, FileRole)>| {
-        if let Ok(items) = fsx.read_dir(dir) {
-            for it in items.into_iter().filter(|i| i.is_file) {
-                if let Some(stem) = it.name.strip_suffix(".jsonl").and_then(|s| s.strip_prefix("agent-")) {
-                    out.push((dir.join(&it.name), FileRole::Subagent { agent_id: stem.to_string() }));
-                }
-            }
-        }
-    };
-    if let Ok(pdirs) = fsx.read_dir(&projects) {
-        for pd in pdirs.into_iter().filter(|i| i.is_dir) {
+    Listing::new(fsx, root, 0, 0).found
+}
+
+/// The transcripts, and every folder that was looked through with the time of its last change (`None`: not there).
+#[derive(Default)]
+struct Listing {
+    found: Vec<(PathBuf, FileRole)>,
+    folders: Vec<(PathBuf, Option<u64>)>,
+    /// Monotonic time until which unchanged folders mean an unchanged list.
+    until: u64,
+}
+
+impl Listing {
+    fn new(fsx: &Fsx, root: &Path, now_ms: u64, mono_ms: u64) -> Listing {
+        let mut l = Listing { until: mono_ms + LIST_MS, ..Listing::default() };
+        let projects = root.join("projects");
+        for pd in l.open(fsx, &projects, now_ms).into_iter().filter(|i| i.is_dir) {
             let pdir = projects.join(&pd.name);
-            let Ok(items) = fsx.read_dir(&pdir) else { continue };
-            for it in items {
+            for it in l.open(fsx, &pdir, now_ms) {
                 if it.is_file && it.name.ends_with(".jsonl") {
-                    found.push((pdir.join(&it.name), FileRole::Main));
+                    l.found.push((pdir.join(&it.name), FileRole::Main));
                 } else if it.is_dir {
                     let sub = pdir.join(&it.name).join("subagents");
-                    agent_files(&sub, &mut found);
-                    if let Ok(runs) = fsx.read_dir(&sub.join("workflows")) {
-                        for run in runs.into_iter().filter(|r| r.is_dir) {
-                            agent_files(&sub.join("workflows").join(&run.name), &mut found);
-                        }
+                    l.agent_files(fsx, &sub, now_ms);
+                    for run in l.open(fsx, &sub.join("workflows"), now_ms).into_iter().filter(|r| r.is_dir) {
+                        l.agent_files(fsx, &sub.join("workflows").join(&run.name), now_ms);
                     }
                 }
             }
         }
+        l
     }
-    found
+
+    fn agent_files(&mut self, fsx: &Fsx, dir: &Path, now_ms: u64) {
+        for it in self.open(fsx, dir, now_ms).into_iter().filter(|i| i.is_file) {
+            if let Some(stem) = it.name.strip_suffix(".jsonl").and_then(|s| s.strip_prefix("agent-")) {
+                self.found.push((dir.join(&it.name), FileRole::Subagent { agent_id: stem.to_string() }));
+            }
+        }
+    }
+
+    fn open(&mut self, fsx: &Fsx, dir: &Path, now_ms: u64) -> Vec<DirItem> {
+        let changed = fsx.metadata(dir).ok().map(|m| m.mtime_ms);
+        let items = fsx.read_dir(dir);
+        // Some disks count in whole seconds, so a folder that has just changed may change again unseen. The time of a
+        // linked folder is not the time of its files.
+        if changed.map_or(items.is_ok(), |t| now_ms < t.saturating_add(SETTLED_MS)) {
+            self.until = 0;
+        }
+        self.folders.push((dir.to_path_buf(), changed));
+        items.unwrap_or_default()
+    }
+
+    fn holds(&self, fsx: &Fsx, mono_ms: u64) -> bool {
+        mono_ms < self.until && self.folders.iter().all(|(dir, t)| fsx.metadata(dir).ok().map(|m| m.mtime_ms) == *t)
+    }
 }
 
 /// Everything except the identity hash source, so tests can drive it with a fake clock.
@@ -138,6 +166,7 @@ pub struct ClaudeCore {
     /// Transcripts found unchanged for `ACTIVE_MS`, and where among them the next pass goes on.
     old: HashSet<PathBuf>,
     old_from: usize,
+    listing: Listing,
     procs: Option<Vec<ProcInfo>>,
 }
 
@@ -159,6 +188,7 @@ impl ClaudeCore {
             last_discovery_mono: None,
             old: HashSet::new(),
             old_from: 0,
+            listing: Listing::default(),
             procs: None,
         }
     }
@@ -294,47 +324,52 @@ impl ClaudeCore {
         entries
     }
 
-    fn discover(&mut self, now_ms: u64, registered: &[RegistryEntry]) {
-        let mut found = transcripts(&self.fsx, &self.cfg.root);
-        let mut present: HashSet<PathBuf> = found.iter().map(|(path, _)| path.clone()).collect();
+    fn discover(&mut self, now_ms: u64, mono_ms: u64, registered: &[RegistryEntry]) {
+        let mut listing = std::mem::take(&mut self.listing);
+        if !listing.holds(&self.fsx, mono_ms) {
+            listing = Listing::new(&self.fsx, &self.cfg.root, now_ms, mono_ms);
+            let present: HashSet<&PathBuf> = listing.found.iter().map(|(path, _)| path).collect();
+            self.old.retain(|path| present.contains(path));
+            self.tails.retain(|path, _| present.contains(path));
+            self.resume.retain(|(path, _)| present.contains(path));
+        }
         let resumable: HashSet<&PathBuf> = self.resume.iter().map(|(path, _)| path).collect();
         let turn = self.old_from..self.old_from + OLD_PER_PASS;
         let mut old = 0;
-        found.retain(|(path, _)| {
+        let look: Vec<&(PathBuf, FileRole)> = listing.found.iter().filter(|(path, _)| {
             let at_once = !self.old.contains(path) || resumable.contains(path)
                 || registered.iter().any(|e| path.file_stem().is_some_and(|stem| stem == e.session_id.as_str()));
             old += usize::from(!at_once);
             at_once || turn.contains(&(old - 1))
-        });
+        }).collect();
         self.old_from = if turn.end < old { turn.end } else { 0 };
-        self.old.retain(|path| present.contains(path));
-        for (path, role) in found {
-            let Ok(meta) = self.fsx.metadata(&path) else {
-                present.remove(&path);
+        for (path, role) in look {
+            let Ok(meta) = self.fsx.metadata(path) else {
+                self.tails.remove(path);
+                self.resume.retain(|(p, _)| p != path);
                 continue;
             };
             if now_ms.saturating_sub(meta.mtime_ms) > ACTIVE_MS {
                 self.old.insert(path.clone());
-                if let Some(entry) = self.tails.remove(&path) {
-                    self.resume.push_back((path, entry));
+                if let Some(entry) = self.tails.remove(path) {
+                    self.resume.push_back((path.clone(), entry));
                     if self.resume.len() > MAX_RESUME_TAILS {
                         self.resume.pop_front();
                     }
                 }
                 continue;
             }
-            self.old.remove(&path);
-            if !self.tails.contains_key(&path) {
-                let saved = self.resume.iter().position(|(p, _)| p == &path)
+            self.old.remove(path);
+            if !self.tails.contains_key(path) {
+                let saved = self.resume.iter().position(|(p, _)| p == path)
                     .and_then(|i| self.resume.remove(i)).map(|(_, entry)| entry);
                 let entry = saved.unwrap_or_else(|| TailEntry {
-                    state: TailState::default(), role, reader: TranscriptReader::new(),
+                    state: TailState::default(), role: role.clone(), reader: TranscriptReader::new(),
                 });
-                self.tails.insert(path, entry);
+                self.tails.insert(path.clone(), entry);
             }
         }
-        self.tails.retain(|p, _| present.contains(p));
-        self.resume.retain(|(p, _)| present.contains(p));
+        self.listing = listing;
     }
 
     fn cycle(&mut self, now_ms: u64, mono_ms: u64, id: &dyn Fn(&str) -> InstanceId, rebuild: bool) -> Vec<AgentEvent> {
@@ -393,7 +428,10 @@ impl ClaudeCore {
 
         // 3. Transcripts.
         if rebuild || self.last_discovery_mono.is_none_or(|t| mono_ms.saturating_sub(t) >= DISCOVERY_MS) {
-            self.discover(now_ms, &entries);
+            if rebuild {
+                self.listing = Listing::default();
+            }
+            self.discover(now_ms, mono_ms, &entries);
             self.last_discovery_mono = Some(mono_ms);
         }
         let mut events: Vec<PendingEvent> = Vec::new();
