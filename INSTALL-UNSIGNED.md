@@ -113,7 +113,8 @@ was edited or came back with an older settings file. A hook whose command was ed
 ## Removing Busyholm
 
 1. Open Busyholm's Settings and choose **Delete everything**. It disconnects Busyholm from Claude Code and Codex,
-   turns off Open at login, removes Busyholm's own files and closes the app.
+   turns off Open at login, removes Busyholm's own files and closes the app. If a status line or a hook of Busyholm was
+   edited, it stops before it changes anything and says what to do. Do that, then choose it again.
 2. Drag Busyholm from Applications to the Trash.
 
 ## Where these steps come from
