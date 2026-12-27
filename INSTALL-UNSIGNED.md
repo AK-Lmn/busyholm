@@ -91,7 +91,8 @@ When Busyholm opens for the first time it shows a short setup:
 4. If you connected Codex, Codex asks you once to approve the new hooks (with `/hooks` in Codex).
 5. You choose where the island strip sits, and you are done.
 
-You can change any of this later in Settings, and Disconnect all removes every change Busyholm made.
+You can change any of this later in Settings. Disconnect all takes out what Busyholm added and says so when something has to
+stay, for example its status line when the saved copy of your earlier one is missing or damaged.
 
 ## If something goes wrong
 
