@@ -11,7 +11,7 @@ The core process of Busyholm: the strip, ambient, popover, settings and details 
 | `src-tauri/src/clickthrough.rs` | Pure click-through and hover-fade state machine driven by the cursor poll and HitRects. |
 | `src-tauri/src/agent_apps.rs` | Which app each agent runs in, in memory only, for the way from an alert to the agent (see "From an alert to the agent"). |
 | `src-tauri/src/hub.rs` | Collector trait, supervision with backoff, Snapshot coalescing (at most 4 per second), Moment relay. |
-| `src-tauri/src/mock.rs` | Mock collector that replays the contract fixtures; the default in debug builds, while release builds link the real collector. |
+| `src-tauri/src/mock.rs` | Mock collector that replays the contract fixtures; the default in debug builds without `--features collector`, while release builds link the real collector. |
 | `src-tauri/src/settings.rs` | Settings v1 store in the app data folder (atomic writes; the core is the only writer). |
 | `src-tauri/src/platform/` | Per-OS code: macOS (objc2), Windows (windows-rs), Linux (gtk). |
 | `pages/` | Placeholder pages that exercise the IPC and HitRects contracts; the built `world/` and `ui/` pages are copied over them (see below). |
@@ -178,7 +178,7 @@ Command-line flags (debug and test use; none is needed in normal use):
 
 ## Collector
 
-The hub runs any `Collector` (trait in `src/hub.rs`): it restarts a failed or panicked collector with exponential backoff, validates everything against the contracts, coalesces Snapshot v2 to at most 4 per second and relays Moment v1 at once. Implementations: the fixture mock (`--mock-collector`, the default in debug builds), and the real WP-03 crate through `collector::run_service` with `--features collector` (`src/collector_link.rs`). The collector writes `ledger.json` and `pending-alerts.json` itself; the shell writes `settings.json` and records completed onboarding in `onboarding.json`.
+The hub runs any `Collector` (trait in `src/hub.rs`): it restarts a failed or panicked collector with exponential backoff, validates everything against the contracts, coalesces Snapshot v2 to at most 4 per second and relays Moment v1 at once. Implementations: the fixture mock (`--mock-collector`, the default in debug builds without `--features collector`), and the real WP-03 crate through `collector::run_service` with `--features collector` (`src/collector_link.rs`). The collector writes `ledger.json` and `pending-alerts.json` itself; the shell writes `settings.json` and records completed onboarding in `onboarding.json`.
 
 ## Acceptance tests (SPEC 9.1 WP-02)
 
