@@ -110,6 +110,7 @@ fn the_users_status_line_comes_out_as_before_and_the_limits_arrive() {
         (Shell::GitBash, "bash", r#"input=$(cat); echo "caf\303\251 ${#input}"; exit 3"#),
         (Shell::GitBash, "bash", r#"powershell -NoProfile -Command "Write-Output 'two words'""#),
         (Shell::PowerShell, "powershell", r#"$t = $input | Out-String; Write-Output "It's $($t.Trim().Length)"; exit 3"#),
+        (Shell::PowerShell, "powershell", r#"$t = [Console]::In.ReadToEnd(); Write-Output "It's $($t.Length)"; exit 3"#),
     ] {
         for folder in FOLDERS {
             let rig = rig(folder);
@@ -123,9 +124,10 @@ fn the_users_status_line_comes_out_as_before_and_the_limits_arrive() {
             let got = rig.seen.recv_timeout(Duration::from_secs(3)).unwrap_or_else(|_| panic!("no limits: {folder}: {line}"));
             assert!(got.contains("\"used_percentage\":12"), "{got}");
 
-            // Without the helper (the data folder was deleted by hand) the user's own line still runs.
+            // Without the helper (the data folder was deleted by hand) the user's own line still runs, or nothing does.
             std::fs::remove_file(rig.layout.shim_path()).unwrap();
-            assert_eq!(run(name, &line, &limits).stdout, before.stdout, "{folder}: {line}");
+            let alone = if own.contains("$input") { Vec::new() } else { before.stdout };
+            assert_eq!(run(name, &line, &limits).stdout, alone, "{folder}: {line}");
         }
     }
 }

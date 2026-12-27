@@ -235,9 +235,9 @@ fn manifest_is_valid_private_and_survives_a_reload() {
 #[test]
 fn the_command_lines_for_windows() {
     use busyholm_installer::Shell;
-    let line = |shell: Shell, c: Component, at: &str| {
+    let with = |own: &str, shell: Shell, c: Component, at: &str| {
         let sb = sandbox();
-        sb.write_settings(br#"{"statusLine":{"type":"command","command":"~/mine.sh 'a b'"}}"#);
+        sb.write_settings(serde_json::json!({ "statusLine": { "type": "command", "command": own } }).to_string().as_bytes());
         let inst = sb.installer().with_shell(shell);
         inst.apply(&inst.plan_install(&[c], &sb.sources).unwrap()).unwrap();
         let file = if c == Component::CodexHooks { sb.layout.codex_hooks() } else { sb.settings() };
@@ -245,6 +245,7 @@ fn the_command_lines_for_windows() {
         let data = sb.layout.data_dir.to_str().unwrap().to_string();
         v.pointer(at).unwrap().as_str().unwrap().replace(&data, "D")
     };
+    let line = |shell: Shell, c: Component, at: &str| with("~/mine.sh 'a b'", shell, c, at);
     for shell in [Shell::GitBash, Shell::PowerShell] {
         let l = line(shell, Component::CodexHooks, "/hooks/Stop/0/hooks/0/command");
         assert!(l.starts_with("cmd /c \"D") && l.contains("\" hook --agent codex --owner "), "{l}");
@@ -252,6 +253,8 @@ fn the_command_lines_for_windows() {
     }
     let l = line(Shell::PowerShell, Component::ClaudeStatusline, "/statusLine/command");
     assert!(l.starts_with("if (Test-Path -LiteralPath 'D") && l.contains("--shell powershell --owner ") && l.ends_with("else { ~/mine.sh 'a b'\n}"), "{l}");
+    let l = with("$Input | ./mine.ps1", Shell::PowerShell, Component::ClaudeStatusline, "/statusLine/command");
+    assert!(!l.contains("$Input") && l.contains("--prev-file 'D"), "it would take the input away from the helper: {l}");
     let l = line(Shell::GitBash, Component::ClaudeStatusline, "/statusLine/command");
     assert!(l.starts_with("if [ -x 'D") && l.ends_with(r"eval '~/mine.sh '\''a b'\'''; fi"), "{l}");
 }

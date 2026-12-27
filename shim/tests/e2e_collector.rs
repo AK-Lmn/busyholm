@@ -1,6 +1,5 @@
 //! Integration with the REAL receiver (WP-03) and the REAL Claude adapter (WP-04): the installed hook entry
 //! is run as the agent would run it, and the collector must accept its body and produce the right event.
-#![cfg(unix)]
 
 use busyholm_contracts::agent_event::EventKind;
 use busyholm_contracts::common::Tool;

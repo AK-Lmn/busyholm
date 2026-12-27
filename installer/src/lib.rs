@@ -449,8 +449,9 @@ impl Installer {
                 // `--shell` says what the saved command was written for.
                 Some((sha, cmd)) => (
                     format!(" --prev-file {} --shell powershell", q(&path_string(&self.layout.backup_path(sha)))),
-                    // As it is, not through Invoke-Expression: there it would not get its input. A comment ends with the line.
-                    format!(" else {{ {cmd}\n}}"),
+                    // A comment ends with the line. PowerShell reads the input itself, before anything runs, when `$input`
+                    // stands anywhere in the text, and then the helper would get none: such a command only runs through it.
+                    if ["$input", "${input}"].iter().any(|v| cmd.to_ascii_lowercase().contains(v)) { String::new() } else { format!(" else {{ {cmd}\n}}") },
                 ),
                 None => (String::new(), String::new()),
             };
