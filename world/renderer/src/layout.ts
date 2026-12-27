@@ -99,8 +99,8 @@ function free(x: number, half: number, occ: [number, number][]): boolean {
 }
 
 /** Nearest free x to `x` for an object of half-width `half`, searching outward in 2-unit steps. */
-function nearestFree(x: number, half: number, occ: [number, number][], lo = 8, hi = CANON_W - 8): number | null {
-  for (let d = 0; d < 160; d += 2) {
+function nearestFree(x: number, half: number, occ: [number, number][], reach = 160, lo = 8, hi = CANON_W - 8): number | null {
+  for (let d = 0; d < reach; d += 2) {
     for (const s of d === 0 ? [0] : [-d, d]) {
       const c = x + s;
       if (c - half >= lo && c + half <= hi && free(c, half, occ)) return c;
@@ -178,7 +178,7 @@ export function buildLayout(world: World | null, seedFallback = 11): Layout {
 
   // The Founders' Stone may come long after the rest, so it gives way: nothing that stands is moved or taken for it.
   const stone = byId.get('founders_stone');
-  if (stone) stone.x = nearestFree(stone.x, stone.def.w / 2 + 1, occ) ?? stone.x;
+  if (stone) stone.x = nearestFree(stone.x, stone.def.w / 2 + 1, occ, CANON_W) ?? stone.x;
 
   return { seed, structures, byId, workshop, bell, site, trees, decorations };
 }
