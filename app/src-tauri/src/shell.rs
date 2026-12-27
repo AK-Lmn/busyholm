@@ -195,6 +195,12 @@ fn set_frame(w: &WebviewWindow, r: PRect, scale: f64) {
     }
 }
 
+/// Windows moves a window by itself when the scaling changes, sometimes only after we have placed it for the new scaling.
+fn moved_away(w: &WebviewWindow, r: PRect) -> bool {
+    OS == Os::Windows
+        && (w.outer_position().is_ok_and(|p| (p.x, p.y) != (r.x, r.y)) || w.outer_size().is_ok_and(|s| (s.width, s.height) != (r.w, r.h)))
+}
+
 // ------------------------------------------------------------------------------------------------
 // Boot data for pages
 // ------------------------------------------------------------------------------------------------
@@ -464,7 +470,7 @@ impl Core {
             st.monitor = Some(ms[p.monitor].clone());
             old
         };
-        if !force && old == Some(p) {
+        if !force && old == Some(p) && !moved_away(&w, own.unwrap_or(p.rect)) {
             return;
         }
         set_frame(&w, p.rect, p.scale);
