@@ -7,7 +7,8 @@
 //!   and stays so until the cursor leaves the strip or reaches a rect. A rect is something to click
 //!   (the bell, whoever waits at it), so there the strip is back at once and never fades.
 //! - Poll fast (30 Hz) within 48 px of the strip, slowly (4 Hz) otherwise. While there is something
-//!   to click, 10 Hz: a quick hand must not arrive and press between two looks.
+//!   to click, 10 Hz, so that a quick hand seldom presses between two looks. A press within 100 ms
+//!   of arriving can still go through to the window below.
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq)]

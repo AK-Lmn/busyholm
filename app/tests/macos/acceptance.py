@@ -273,7 +273,7 @@ def test2_click_routing():
         fade_off = app.wait(ev_is("fade", on=False), 0.5) is not None
         record("2", "click routing by the window server: resident to the strip, empty strip to the window beneath", "pass" if ok else "fail",
                {"steps": steps})
-        record("2", "hover-fade turns on after 400 ms over empty strip and off on leave", "pass" if (fade_on and fade_off) else "fail",
+        record("2", "hover-fade turns on after 400 ms over empty strip and off on reaching a resident or leaving", "pass" if (fade_on and fade_off) else "fail",
                {"fade_on": fade_on, "fade_off": fade_off})
         if PROBE_CLICK:
             warp(*empty)
