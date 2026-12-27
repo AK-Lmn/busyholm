@@ -11,10 +11,10 @@ The core process of Busyholm: the strip, ambient, popover, settings and details 
 | `src-tauri/src/clickthrough.rs` | Pure click-through and hover-fade state machine driven by the cursor poll and HitRects. |
 | `src-tauri/src/agent_apps.rs` | Which app each agent runs in, in memory only, for the way from an alert to the agent (see "From an alert to the agent"). |
 | `src-tauri/src/hub.rs` | Collector trait, supervision with backoff, Snapshot coalescing (at most 4 per second), Moment relay. |
-| `src-tauri/src/mock.rs` | Mock collector that replays the contract fixtures until WP-03 is wired in. |
+| `src-tauri/src/mock.rs` | Mock collector that replays the contract fixtures; the default in debug builds, while release builds link the real collector. |
 | `src-tauri/src/settings.rs` | Settings v1 store in the app data folder (atomic writes; the core is the only writer). |
 | `src-tauri/src/platform/` | Per-OS code: macOS (objc2), Windows (windows-rs), Linux (gtk). |
-| `pages/` | Placeholder pages that exercise the IPC and HitRects contracts until `world/` and `ui/` ship theirs. |
+| `pages/` | Placeholder pages that exercise the IPC and HitRects contracts; the built `world/` and `ui/` pages are copied over them (see below). |
 | `scripts/assemble-frontend.mjs` | Builds `dist/` (the Tauri frontend): placeholders first, then `world/` and `ui/` builds on top when they exist. |
 | `tests/` | Acceptance tests (SPEC 9.1 WP-02 tests 1 to 5) per OS. |
 
