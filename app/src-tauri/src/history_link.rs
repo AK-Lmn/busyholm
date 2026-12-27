@@ -130,7 +130,11 @@ impl HistoryLink {
                 _ if stop.load(Ordering::Relaxed) => {}
                 Ok(Some(days)) if days.is_empty() => say(State::Nothing),
                 // Done is what the saved ledger says, not this thread.
-                Ok(Some(days)) if sink(days) => {}
+                Ok(Some(days)) => {
+                    if !sink(days) {
+                        say(State::Failed);
+                    }
+                }
                 _ => say(State::Failed),
             }
         };
@@ -217,7 +221,7 @@ mod tests {
     fn no_turns_and_a_crash_end_it_until_the_user_asks_again() {
         for (reader, end) in [
             (Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| Some(LedgerDays::new())) as Reader, State::Nothing),
-            (Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| panic!("invented")) as Reader, State::Failed),
+            (Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| -> Option<LedgerDays> { panic!("invented") }) as Reader, State::Failed),
         ] {
             let (l, wait) = link();
             l.attach(reader, Arc::new(|_| true));

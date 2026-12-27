@@ -143,12 +143,10 @@ export function buildLayout(world: World | null, seedFallback = 11): Layout {
   const site = structures.find((s) => s.status === 'building') ?? null;
 
   // trees in the gaps, seeded per world (the art kit's goldens use the same mix)
-  // The Founders' Stone may come late, so it must not change which trees grow: it only takes those in its own place.
-  const stone = structures.filter((s) => s.id === 'founders_stone');
   const occ = occupied(structures.filter((s) => s.id !== 'founders_stone'));
   occ.push([bell.x - 8, bell.x + 8]);
   const r = rng(hash(seed, 4401));
-  let trees: Scenery[] = [];
+  const trees: Scenery[] = [];
   const ids = ['tree/broad/0', 'tree/conifer/0', 'tree/broad/1', 'tree/conifer/1', 'tree/broad/2', 'bush/1', 'bush/0'];
   let x = range(r, 10, 30);
   while (x < CANON_W - 10) {
@@ -164,12 +162,6 @@ export function buildLayout(world: World | null, seedFallback = 11): Layout {
     x += orchard ? range(r, 34, 46) : range(r, 38, 92);
   }
 
-  if (stone.length) {
-    const place = occupied(stone);
-    trees = trees.filter((t) => free(t.x, (t.id.startsWith('bush') ? 6 : 12) * (t.behind ? 0.4 : 1), place));
-    occ.push(...place);
-  }
-
   const decorations: Scenery[] = [];
   for (const d of world?.decorations ?? []) {
     if (!d.shown) continue;
@@ -183,6 +175,10 @@ export function buildLayout(world: World | null, seedFallback = 11): Layout {
     decorations.push({ x: at, id: art });
     occ.push([at - 10, at + 10]);
   }
+
+  // The Founders' Stone may come long after the rest, so it gives way: nothing that stands is moved or taken for it.
+  const stone = byId.get('founders_stone');
+  if (stone) stone.x = nearestFree(stone.x, stone.def.w / 2 + 1, occ) ?? stone.x;
 
   return { seed, structures, byId, workshop, bell, site, trees, decorations };
 }
