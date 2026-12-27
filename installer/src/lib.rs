@@ -449,7 +449,8 @@ impl Installer {
                 // `--shell` says what the saved command was written for.
                 Some((sha, cmd)) => (
                     format!(" --prev-file {} --shell powershell", q(&path_string(&self.layout.backup_path(sha)))),
-                    format!(" else {{ Invoke-Expression {} }}", q(cmd)),
+                    // As it is, not through Invoke-Expression: there it would not get its input. A comment ends with the line.
+                    format!(" else {{ {cmd}\n}}"),
                 ),
                 None => (String::new(), String::new()),
             };

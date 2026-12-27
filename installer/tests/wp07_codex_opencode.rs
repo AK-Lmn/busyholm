@@ -53,7 +53,8 @@ fn codex_matrix_append_is_exact_and_config_toml_is_never_touched() {
             let h = &groups[groups.len() - 1]["hooks"][0];
             assert_eq!(h["type"], "command");
             let cmd = h["command"].as_str().unwrap();
-            assert!(cmd.starts_with(&format!("'{}'", sb.layout.shim_path().to_str().unwrap())), "{name}: path with a space must be quoted: {cmd}");
+            let shim = sb.layout.shim_path().to_str().unwrap().to_string();
+            assert!(cmd.starts_with(&if cfg!(windows) { format!("cmd /c \"{shim}\" ") } else { format!("'{shim}'") }), "{name}: path with a space must be quoted: {cmd}");
             assert!(cmd.contains("hook --agent codex") && cmd.contains(&format!("--owner {tag}")), "{name}: {cmd}");
             assert_eq!(h["async"], true);
             let t = h["timeout"].as_u64().unwrap();
@@ -228,4 +229,29 @@ fn manifest_is_valid_private_and_survives_a_reload() {
     std::fs::write(sb.layout.manifest_path(), b"{ nope").unwrap();
     assert!(sb.installer().load_manifest().is_err());
     assert!(sb.installer().plan_install(&[Component::ClaudeHooks], &sb.sources).is_err());
+}
+
+/// What Windows gets, checked on every system; `shim/tests/e2e_windows.rs` runs these lines there.
+#[test]
+fn the_command_lines_for_windows() {
+    use busyholm_installer::Shell;
+    let line = |shell: Shell, c: Component, at: &str| {
+        let sb = sandbox();
+        sb.write_settings(br#"{"statusLine":{"type":"command","command":"~/mine.sh 'a b'"}}"#);
+        let inst = sb.installer().with_shell(shell);
+        inst.apply(&inst.plan_install(&[c], &sb.sources).unwrap()).unwrap();
+        let file = if c == Component::CodexHooks { sb.layout.codex_hooks() } else { sb.settings() };
+        let v = parse(&std::fs::read(file).unwrap());
+        let data = sb.layout.data_dir.to_str().unwrap().to_string();
+        v.pointer(at).unwrap().as_str().unwrap().replace(&data, "D")
+    };
+    for shell in [Shell::GitBash, Shell::PowerShell] {
+        let l = line(shell, Component::CodexHooks, "/hooks/Stop/0/hooks/0/command");
+        assert!(l.starts_with("cmd /c \"D") && l.contains("\" hook --agent codex --owner "), "{l}");
+        assert_eq!((l.matches('"').count(), l.contains("--runtime")), (2, false), "cmd takes a path with a space and a bracket only as the one quoted word: {l}");
+    }
+    let l = line(Shell::PowerShell, Component::ClaudeStatusline, "/statusLine/command");
+    assert!(l.starts_with("if (Test-Path -LiteralPath 'D") && l.contains("--shell powershell --owner ") && l.ends_with("else { ~/mine.sh 'a b'\n}"), "{l}");
+    let l = line(Shell::GitBash, Component::ClaudeStatusline, "/statusLine/command");
+    assert!(l.starts_with("if [ -x 'D") && l.ends_with(r"eval '~/mine.sh '\''a b'\'''; fi"), "{l}");
 }

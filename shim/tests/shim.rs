@@ -629,3 +629,19 @@ fn allowlist_is_a_whitelist_of_fresh_keys() {
     assert!(filter_statusline(br#"{"session_id":"s"}"#).is_none());
 }
 
+
+/// Codex on Windows gets no `--runtime`: the helper lives in `<data>/bin` and finds the file above it.
+#[test]
+fn without_a_runtime_argument_the_file_above_its_own_folder_counts() {
+    let r = start_receiver(Mode::Ok204);
+    let d = scratch("own-runtime");
+    write_runtime(&d, r.port);
+    let own = d.join("bin").join(format!("busyholm-hook{}", std::env::consts::EXE_SUFFIX));
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::fs::copy(BIN, &own).unwrap();
+    let mut child = Command::new(&own).args(["hook", "--agent", "codex"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(br#"{"hook_event_name":"Stop","session_id":"s-own"}"#).unwrap();
+    assert!(child.wait_with_output().unwrap().stdout.is_empty());
+    let raw = r.seen.recv_timeout(Duration::from_secs(2)).expect("the event");
+    assert!(String::from_utf8_lossy(&raw).contains("s-own"));
+}
