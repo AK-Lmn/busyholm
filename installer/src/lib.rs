@@ -399,6 +399,7 @@ impl Installer {
             .collect()
     }
 
+    /// Disconnect takes out only a line with exactly this text: if it ever changes, the older text has to stay known.
     fn statusline_command(&self, tag: &str, replaced: Option<(&str, &str)>) -> String {
         let shim = fsio::shell_quote(&path_string(&self.layout.shim_path()));
         let mut parts = vec![
@@ -979,9 +980,10 @@ impl Installer {
                         continue;
                     }
                     let owned = e.owned.as_ref().and_then(|o| o.first());
-                    let replaced = match owned.and_then(|o| o.replaced_sha256.clone()) {
-                        Some(sha) => match fsio::read_regular(&self.layout.backup_path(&sha))?
-                            .filter(|b| fsio::sha256_hex(b) == sha)
+                    let sha = owned.and_then(|o| o.replaced_sha256.clone());
+                    let replaced = match &sha {
+                        Some(sha) => match fsio::read_regular(&self.layout.backup_path(sha))?
+                            .filter(|b| fsio::sha256_hex(b) == *sha)
                             .and_then(|b| String::from_utf8(b).ok()) {
                             Some(t) => Some(t),
                             None => {
@@ -993,6 +995,15 @@ impl Installer {
                         },
                         None => None,
                     };
+                    // A line from a restored file can hold another line of the user, and an edited one their own text.
+                    let prev = replaced.as_deref().and_then(ops::statusline_command);
+                    let ours = self.statusline_command(tag, sha.as_deref().zip(prev.as_deref()));
+                    let now = doc.root.last("statusLine").and_then(|(_, m)| ops::statusline_command(&text[m.value.start()..m.value.end()]));
+                    if now != Some(ours) {
+                        kept.push(e.id.clone());
+                        kept_notes.push("the status line there is not the one Busyholm recorded and may hold text of your own, so it was left in place; change or remove it in that file, then disconnect again".to_string());
+                        continue;
+                    }
                     status_sel = true;
                     let c = ops::remove_statusline(&text, &doc, tag, replaced.as_deref(), owned.map(|o| o.sha256.as_str()));
                     all.removed += c.removed;
