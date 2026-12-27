@@ -148,7 +148,9 @@ fn broken_huge_foreign_and_empty_files_and_missing_folders_do_no_harm() {
 fn tree(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>, std::time::SystemTime)>) {
     for e in fs::read_dir(dir).unwrap().flatten() {
         let m = e.metadata().unwrap();
-        if m.is_dir() { tree(&e.path(), out) } else { out.push((e.path(), fs::read(e.path()).unwrap(), m.modified().unwrap())) }
+        if m.is_dir() { tree(&e.path(), out); continue; }
+        let holds = if m.is_symlink() { Vec::new() } else { fs::read(e.path()).unwrap() };
+        out.push((e.path(), holds, m.modified().unwrap()));
     }
     out.sort();
 }
