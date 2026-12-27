@@ -789,7 +789,9 @@ function renderHistory() {
     : past.state === "reading"
       ? "Reading in the background." + files + " Switch it off to stop; then nothing is kept."
       : past.state === "nothing"
-        ? "There was no finished turn in the logs of those 30 days, so nothing was added." + unread
+        ? past.unread
+          ? "No finished turn was found in the logs that could be read, so nothing was added." + unread + " Switch it on to try again."
+          : "There was no finished turn in the logs of those 30 days, so nothing was added."
         : past.state === "failed"
           ? "The import did not finish, so nothing was added. Switch it on to try again."
           : HISTORY;

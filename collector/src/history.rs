@@ -32,10 +32,15 @@ pub fn number(id:&str)->u64 {let mut h=DefaultHasher::new();id.hash(&mut h);h.fi
 pub struct Thread {tool:Tool,main:bool,began:bool,/** the last sign of work in the open turn */ last:Option<u64>}
 impl Thread {pub fn new(tool:Tool,main:bool)->Self {Self{tool,main,began:false,last:None}}}
 
+#[derive(Default)]
+struct Ending {
+    main_end:Option<u64>,sub_end:Option<u64>,main_interrupted:Option<u64>,
+}
+
 pub struct Tally {
     calendar:Arc<dyn Calendar>,from:Day,until:Day,from_ms:u64,until_ms:u64,counts:LedgerStore,
     /// Spans with a main session at work, by tool. They overlap until `finish` joins them.
-    work:BTreeMap<Tool,Vec<(u64,u64)>>,ended:HashSet<(Tool,u64)>,began:HashSet<(Tool,u64)>,
+    work:BTreeMap<Tool,Vec<(u64,u64)>>,endings:BTreeMap<(Tool,u64),Ending>,began:HashSet<(Tool,u64)>,
 }
 impl Tally {
     /// For the `DAYS` days before `until`. None when that is not a day.
@@ -44,7 +49,7 @@ impl Tally {
         let ms=|d:Date|d.to_zoned_datetime(TimeZone::UTC).ok().and_then(|z|u64::try_from(z.timestamp().as_millisecond()).ok());
         Some(Self{counts:LedgerStore::new(0,0,calendar.clone()),calendar,from:start.to_string(),until:end.to_string(),
             // Wide enough for every time zone; the day itself decides below.
-            from_ms:ms(start)?.saturating_sub(DAY_MS),until_ms:ms(end)?+DAY_MS,work:BTreeMap::new(),ended:HashSet::new(),began:HashSet::new()})
+            from_ms:ms(start)?.saturating_sub(DAY_MS),until_ms:ms(end)?+DAY_MS,work:BTreeMap::new(),endings:BTreeMap::new(),began:HashSet::new()})
     }
     /// A file last written before this has nothing for the import.
     pub fn from_ms(&self)->u64 {self.from_ms}
@@ -64,19 +69,31 @@ impl Tally {
             Kind::Work=>thread.last=thread.last.map(|last|last.max(at)),
             Kind::End(id)|Kind::Interrupted(id)=>{
                 thread.last=None;
-                if self.ended.insert((tool,id))&&self.counted(at) {
-                    match (record.kind,thread.main) {
-                        (Kind::End(_),true)=>self.counts.count(tool,at,Counter::Turns),
-                        (Kind::End(_),false)=>self.counts.count(tool,at,Counter::SubagentTurns),
-                        (_,true)=>self.counts.count(tool,at,Counter::Interrupted),
-                        _=>{},
-                    }
+                let ending=self.endings.entry((tool,id)).or_default();
+                let slot=match (record.kind,thread.main) {
+                    (Kind::End(_),true)=>Some(&mut ending.main_end),
+                    (Kind::End(_),false)=>Some(&mut ending.sub_end),
+                    (_,true)=>Some(&mut ending.main_interrupted),
+                    _=>None,
+                };
+                if let Some(slot)=slot {
+                    *slot=Some(match *slot {Some(first)=>first.min(at),None=>at});
                 }
             },
         }
     }
     /// The counts of the days on which a turn was finished or an agent worked.
     pub fn finish(mut self)->LedgerDays {
+        // A copy can be read before the file it came from. Decide once every copy is in: a turn of the
+        // session wins over the same copy in a subagent's file, and a finish over a conflicting interrupt.
+        // The earliest copy of each kind gives the day, so the answer does not depend on the order of files.
+        for ((tool,_),ending) in std::mem::take(&mut self.endings) {
+            let (at,counter)=if let Some(at)=ending.main_end {(at,Counter::Turns)}
+                else if let Some(at)=ending.sub_end {(at,Counter::SubagentTurns)}
+                else if let Some(at)=ending.main_interrupted {(at,Counter::Interrupted)}
+                else {continue};
+            if self.counted(at) {self.counts.count(tool,at,counter);}
+        }
         for (tool,mut spans) in std::mem::take(&mut self.work) {
             spans.sort_unstable();
             let mut open=spans[0];
