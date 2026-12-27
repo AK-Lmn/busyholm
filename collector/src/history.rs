@@ -94,9 +94,10 @@ impl Tally {
     }
 }
 
-/// The calling thread gives way to everything else: on macOS it gets the efficiency cores and slow disk access.
+/// The calling thread gives way to other work. Not macOS's lowest class: there a read waits for every other use of the
+/// disk, and beside Spotlight only a few logs a second were read.
 pub fn step_back() {
     // SAFETY: both calls only change the calling thread.
-    #[cfg(target_os="macos")] unsafe {libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_BACKGROUND,0);}
+    #[cfg(target_os="macos")] unsafe {libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY,0);}
     #[cfg(target_os="linux")] unsafe {libc::setpriority(libc::PRIO_PROCESS,0,19);}
 }

@@ -4,7 +4,7 @@ use collector::ledger::{Calendar, FixedCalendar};
 use collector::{Clock, CollectorOutput, EventBus, FakeClock};
 use collector_claude::fsx::{is_never_open, Fsx, Spy};
 use sidecar::{history::read, Roots};
-use std::{fs, io::Write, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicU32, Ordering}, Arc}};
+use std::{fs, io::Write, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicU32, Ordering}, Arc}, time::Duration};
 
 const CANARY: &str = "BHCANARY_history_import";
 const UNTIL: &str = "2026-10-12";
@@ -30,7 +30,7 @@ impl Home {
     }
     fn read(&self) -> LedgerDays { self.read_with(&Fsx::real(), 0) }
     fn read_with(&self, fsx: &Fsx, offset: i32) -> LedgerDays {
-        read(fsx, &self.roots(), Arc::new(FixedCalendar(offset)), UNTIL, &AtomicBool::new(false), 0, &mut |_, _| {}).unwrap()
+        read(fsx, &self.roots(), Arc::new(FixedCalendar(offset)), UNTIL, &AtomicBool::new(false), Duration::ZERO, &mut |_, _| {}).unwrap()
     }
 }
 
@@ -188,7 +188,7 @@ fn it_stops_when_asked() {
     let h = Home::new("stop");
     for i in 0..20 { h.write(&format!("claude/projects/-invented/{i}.jsonl"), &session()); }
     let (stop, mut seen) = (AtomicBool::new(false), 0);
-    let days = read(&Fsx::real(), &h.roots(), Arc::new(FixedCalendar(0)), UNTIL, &stop, 0, &mut |done, total| {
+    let days = read(&Fsx::real(), &h.roots(), Arc::new(FixedCalendar(0)), UNTIL, &stop, Duration::ZERO, &mut |done, total| {
         assert_eq!(total, 20);
         seen = done;
         if done == 3 { stop.store(true, Ordering::Relaxed); }
@@ -229,7 +229,7 @@ fn the_counts_are_saved_once_and_nothing_else_of_the_logs_is_kept() {
         s.history(days.clone()).unwrap();
         // On disk at once, not when the app quits or the next flush is due.
         let saved = || fs::read_to_string(data.join("ledger.json")).is_ok_and(|l| l.contains("imported_at"));
-        for _ in 0..500 { if saved() { break; } std::thread::sleep(std::time::Duration::from_millis(10)); }
+        for _ in 0..500 { if saved() { break; } std::thread::sleep(Duration::from_millis(10)); }
         assert!(saved(), "still not saved after five seconds");
     });
     let first = ledger(&data);
