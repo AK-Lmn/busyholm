@@ -37,8 +37,12 @@ pub fn display_assertions() -> Option<Vec<Held>> {
     let mut out: Vec<Held> = Vec::new();
     unsafe {
         let mut dict: *mut c_void = std::ptr::null_mut();
-        if IOPMCopyAssertionsByProcess(&mut dict) != 0 || dict.is_null() {
+        if IOPMCopyAssertionsByProcess(&mut dict) != 0 {
             return None;
+        }
+        // Success without a dictionary: no process holds any assertion.
+        if dict.is_null() {
+            return Some(out);
         }
         let d = dict as *mut AnyObject;
         let keys: *mut AnyObject = msg_send![&*d, allKeys];
