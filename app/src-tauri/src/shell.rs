@@ -520,7 +520,7 @@ impl Core {
 }
 
 // ------------------------------------------------------------------------------------------------
-// Click-through poller (SPEC 6.3): 30 Hz near the strip, 4 Hz elsewhere, parked while hidden.
+// Click-through poller (SPEC 6.3): 30 Hz near the strip, 4 Hz elsewhere (10 Hz while somebody waits), parked while hidden.
 // ------------------------------------------------------------------------------------------------
 
 impl Core {
@@ -563,7 +563,7 @@ impl Core {
             let rects = self.poll.hits.lock().unwrap().rects().to_vec();
             let a = ct.step(&sample, &rects);
             self.apply_actions(a);
-            let interval = ct.interval(&sample);
+            let interval = ct.interval(&sample, &rects);
             if self.opts.oracle && interval == ct.cfg.fast && last_oracle.elapsed() >= Duration::from_millis(300) {
                 last_oracle = Instant::now();
                 if let Some((x, y)) = cur {

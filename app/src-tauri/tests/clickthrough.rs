@@ -23,23 +23,51 @@ fn starts_click_through_and_toggles_only_on_change() {
 }
 
 #[test]
-fn hover_fade_after_400ms_and_stays_click_through_until_leave() {
+fn hover_fade_after_400ms_until_the_cursor_leaves() {
     let mut c = ClickThrough::new(Config::default());
     assert_eq!(c.step(&at(0, Some((100.0, 50.0))), &rects()).set_fade, None);
     assert_eq!(c.step(&at(399, Some((120.0, 50.0))), &rects()).set_fade, None, "not yet");
     let a = c.step(&at(400, Some((140.0, 50.0))), &rects());
     assert_eq!(a.set_fade, Some(true));
     assert!(c.faded());
-    // While faded, moving over a resident keeps the strip click-through (text below stays readable).
-    let a = c.step(&at(450, Some((750.0, 70.0))), &rects());
-    assert_eq!(a.set_ignore, None);
-    assert!(c.ignoring());
+    // Faded, it stays click-through everywhere without a rect.
+    assert_eq!(c.step(&at(450, Some((500.0, 70.0))), &rects()), Actions::default());
+    assert!(c.ignoring() && c.faded());
     // Leaving the strip ends the fade.
     let a = c.step(&at(500, Some((750.0, -10.0))), &rects());
     assert_eq!(a.set_fade, Some(false));
     assert!(!c.faded());
     // Coming back straight onto a resident is clickable again.
     assert_eq!(c.step(&at(533, Some((750.0, 70.0))), &rects()).set_ignore, Some(false));
+}
+
+#[test]
+fn over_a_rect_the_strip_never_fades_and_takes_the_click() {
+    let mut c = ClickThrough::new(Config::default());
+    // straight there, then a long rest
+    assert_eq!(c.step(&at(0, Some((750.0, 70.0))), &rects()), Actions { set_ignore: Some(false), set_fade: None });
+    for t in (33..10_000).step_by(33) {
+        assert_eq!(c.step(&at(t, Some((750.0, 70.0))), &rects()), Actions::default(), "after {t} ms");
+    }
+}
+
+#[test]
+fn a_faded_strip_is_back_the_moment_the_cursor_reaches_a_rect() {
+    let mut c = ClickThrough::new(Config::default());
+    c.step(&at(0, Some((100.0, 50.0))), &rects());
+    c.step(&at(500, Some((600.0, 70.0))), &rects());
+    assert!(c.faded() && c.ignoring());
+    assert_eq!(c.step(&at(533, Some((750.0, 70.0))), &rects()), Actions { set_ignore: Some(false), set_fade: Some(false) });
+    // Off it again, clicks go through at once and the usual 400 ms pass before it fades.
+    assert_eq!(c.step(&at(600, Some((800.0, 70.0))), &rects()), Actions { set_ignore: Some(true), set_fade: None });
+    assert_eq!(c.step(&at(999, Some((800.0, 70.0))), &rects()), Actions::default());
+    assert_eq!(c.step(&at(1000, Some((800.0, 70.0))), &rects()).set_fade, Some(true));
+    // Somebody starts to wait right under a resting cursor.
+    let here = vec![HitRect { x: 790.0, y: 60.0, w: 20.0, h: 20.0 }];
+    assert_eq!(c.step(&at(1100, Some((800.0, 70.0))), &here), Actions { set_ignore: Some(false), set_fade: Some(false) });
+    // Answered: nothing to click any more, so it fades as anywhere else.
+    assert_eq!(c.step(&at(1200, Some((800.0, 70.0))), &[]).set_ignore, Some(true));
+    assert_eq!(c.step(&at(1600, Some((800.0, 70.0))), &[]).set_fade, Some(true));
 }
 
 #[test]
@@ -65,11 +93,14 @@ fn poll_rate_is_fast_near_the_strip_and_slow_elsewhere() {
     let c = ClickThrough::new(Config::default());
     let fast = Duration::from_micros(33_333);
     let slow = Duration::from_millis(250);
-    assert_eq!(c.interval(&at(0, Some((10.0, 50.0)))), fast, "inside");
-    assert_eq!(c.interval(&at(0, Some((10.0, -47.0)))), fast, "47 px above");
-    assert_eq!(c.interval(&at(0, Some((10.0, -49.0)))), slow, "49 px above");
-    assert_eq!(c.interval(&at(0, Some((-60.0, 50.0)))), slow, "60 px to the left");
-    assert_eq!(c.interval(&at(0, None)), slow, "no cursor");
+    assert_eq!(c.interval(&at(0, Some((10.0, 50.0))), &[]), fast, "inside");
+    assert_eq!(c.interval(&at(0, Some((10.0, -47.0))), &[]), fast, "47 px above");
+    assert_eq!(c.interval(&at(0, Some((10.0, -49.0))), &[]), slow, "49 px above");
+    assert_eq!(c.interval(&at(0, Some((-60.0, 50.0))), &[]), slow, "60 px to the left");
+    assert_eq!(c.interval(&at(0, None), &[]), slow, "no cursor");
+    // Somebody waits: a quick hand reaches the strip within a quarter of a second.
+    assert_eq!(c.interval(&at(0, Some((10.0, -49.0))), &rects()), Duration::from_millis(100));
+    assert_eq!(c.interval(&at(0, Some((10.0, 50.0))), &rects()), fast);
 }
 
 #[test]

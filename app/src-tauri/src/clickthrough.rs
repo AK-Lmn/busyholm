@@ -4,8 +4,10 @@
 //! Rules:
 //! - The strip starts click-through. It becomes clickable only while the cursor is inside a HitRect.
 //! - Hover-fade: after 400 ms continuously over the strip but not over any rect, the scenery fades
-//!   and the strip stays click-through (even over residents) until the cursor leaves the strip.
-//! - Poll fast (30 Hz) within 48 px of the strip, slowly (4 Hz) otherwise.
+//!   and stays so until the cursor leaves the strip or reaches a rect. A rect is something to click
+//!   (the bell, whoever waits at it), so there the strip is back at once and never fades.
+//! - Poll fast (30 Hz) within 48 px of the strip, slowly (4 Hz) otherwise. While there is something
+//!   to click, 10 Hz: a quick hand must not arrive and press between two looks.
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -23,6 +25,8 @@ pub struct Config {
     pub near_px: f64,
     pub fast: Duration,
     pub slow: Duration,
+    /// Instead of `slow` while there are rects.
+    pub ready: Duration,
 }
 
 impl Default for Config {
@@ -33,6 +37,7 @@ impl Default for Config {
             near_px: 48.0,
             fast: Duration::from_micros(33_333),
             slow: Duration::from_millis(250),
+            ready: Duration::from_millis(100),
         }
     }
 }
@@ -103,6 +108,10 @@ impl ClickThrough {
                 let over = hit(rects, x, y);
                 if over {
                     self.empty_since = None;
+                    if self.faded {
+                        self.faded = false;
+                        a.set_fade = Some(false);
+                    }
                 } else if self.empty_since.is_none() {
                     self.empty_since = Some(s.now);
                 }
@@ -114,7 +123,7 @@ impl ClickThrough {
                         }
                     }
                 }
-                want_ignore = self.faded || !over;
+                want_ignore = !over;
             }
         }
         if want_ignore != self.ignoring {
@@ -124,9 +133,11 @@ impl ClickThrough {
         a
     }
 
-    pub fn interval(&self, s: &Sample) -> Duration {
+    pub fn interval(&self, s: &Sample, rects: &[HitRect]) -> Duration {
         if s.distance() <= self.cfg.near_px {
             self.cfg.fast
+        } else if !rects.is_empty() {
+            self.cfg.ready
         } else {
             self.cfg.slow
         }

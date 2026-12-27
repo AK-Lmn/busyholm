@@ -59,7 +59,7 @@ Before any page script runs, the core sets `window.__BUSYHOLM_BOOT__`:
 | `bh:moment` | Moment v1 | Immediately, never coalesced. |
 | `bh:settings` | Settings v1 | After any settings change. |
 | `bh:world-inputs` | `{ seed, ledger: Ledger v1, choices: Choices v1 }` | When the collector hands over a ledger (its output, or its periodic rewrite of `ledger.json`, checked every 30 s) or `choices.json` changes. Coalesced (bursts within 250 ms become one event) and never repeated when nothing changed. |
-| `bh:strip-fade` | `{ on: bool }` | Strip only. Hover-fade (SPEC 6.3): `on` means fade the scenery to 20%; the core keeps the strip click-through until `on: false`. |
+| `bh:strip-fade` | `{ on: bool }` | Strip only. Hover-fade (SPEC 6.3): `on` means fade the scenery to 20%, `off` comes when the cursor leaves the strip or reaches a HitRect: over the bell or whoever waits, the strip never stays faded and takes the click. |
 | `bh:visibility` | `{ visible: bool, reason: "shown" \| "hidden" \| "fullscreen" \| "ambient" \| "occluded" }` | Strip. Render at 0 fps while `visible` is false (SPEC 6.6). |
 | `bh:strip-geometry` | `{ w, h, scale }` | Strip only, after a display, Dock, taskbar or scale change. Re-rasterise the atlas when `scale` changes (SPEC 6.5). |
 
@@ -98,7 +98,7 @@ The core also sends OS notifications itself (needs you, a reminder after 5 minut
 
 Errors: a command that fails rejects its promise with the error string (Tauri's behaviour), so wrap calls in `try`/`catch`; `pages/bridge.js` does this for you.
 
-Click-through is decided by the core, not the page: the core polls the cursor (30 Hz within 48 px of the strip, 4 Hz otherwise, not at all while hidden) and makes the window clickable only while the cursor is inside one of the page's HitRects. While the window is clickable the page receives ordinary mouse events, so hover and click handling stay in the page.
+Click-through is decided by the core, not the page: the core polls the cursor (30 Hz within 48 px of the strip, otherwise 4 Hz, or 10 Hz while there is a HitRect, and not at all while hidden) and makes the window clickable only while the cursor is inside one of the page's HitRects. While the window is clickable the page receives ordinary mouse events, so hover and click handling stay in the page.
 
 ## From an alert to the agent
 
