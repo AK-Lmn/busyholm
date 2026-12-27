@@ -979,7 +979,7 @@ impl Installer {
                     }
                     if !c.left_events.is_empty() {
                         kept.push(e.id.clone());
-                        kept_notes.push(format!("the command of the Busyholm hooks for {} was changed, so they were left in place. Your own command may be inside: put only your own command there, or remove the hook if nothing in it is yours, then disconnect again.", c.left_events.join(", ")));
+                        kept_notes.push(format!("the command of the Busyholm hooks for {} differs from what Busyholm would write now, because it was edited, an older copy came back or Busyholm's folder moved, so they were left in place. Your own command may be inside: put only your own command there, or remove the hook if nothing in it is yours, then disconnect again.", c.left_events.join(", ")));
                     }
                     all.removed += c.removed;
                     all.edits.extend(c.edits);
@@ -1015,7 +1015,7 @@ impl Installer {
                     if now != Some(ours) && !(sha.is_some() && ops::statusline_hash(&text, &doc) == owned.map(|o| o.sha256.clone())) {
                         kept.push(e.id.clone());
                         let saved = sha.as_deref().map(|s| format!(" What you had there when you connected is saved until then in {}.", self.layout.backup_path(s).display()));
-                        kept_notes.push(format!("the status line there is not the one Busyholm recorded, so it was left in place. Your own command may be inside it: put only your own command there, or remove the status line if nothing in it is yours, then disconnect again.{}", saved.unwrap_or_default()));
+                        kept_notes.push(format!("the status line there differs from what Busyholm would write now, because it was edited, an older copy came back or Busyholm's folder moved, so it was left in place. Your own command may be inside it: put only your own command there, or remove the status line if nothing in it is yours, then disconnect again.{}", saved.unwrap_or_default()));
                         continue;
                     }
                     status_sel = true;

@@ -424,11 +424,11 @@ fn a_hook_with_words_of_the_user_is_left_in_place() {
             std::fs::write(&path, v.to_string()).unwrap();
 
             let refused = sb.installer().delete_everything().unwrap_err().to_string();
-            assert!(refused.contains("hooks for Stop was changed") && refused.contains("only your own command"), "{name}: {refused}");
+            assert!(refused.contains("hooks for Stop differs") && refused.contains("only your own command"), "{name}: {refused}");
             assert_eq!(parse(&std::fs::read(&path).unwrap()), v, "{name}: Delete everything");
 
             let plan = sb.disconnect(&[]);
-            assert!(plan.notes.iter().any(|n| n.contains("hooks for Stop was changed")), "{name}: {:?}", plan.notes);
+            assert!(plan.notes.iter().any(|n| n.contains("hooks for Stop differs")), "{name}: {:?}", plan.notes);
             assert!(plan.notes.iter().any(|n| n.contains("will remove") && n.contains("SessionStart") && !n.contains("Stop")), "{name}: {:?}", plan.notes);
             assert_eq!(parse(&std::fs::read(&path).unwrap()), json!({ "hooks": { "Stop": edited } }), "{name}: only the changed one stays");
             assert!(sb.layout.shim_path().exists(), "{name}: it still needs the helper");
