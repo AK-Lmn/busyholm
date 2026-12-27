@@ -557,8 +557,10 @@ impl Collector {
     /// today, so nothing that stands already is worked out again. False when nothing was taken.
     pub fn import_history(&mut self,mut days:LedgerDays)->bool {
         let today=self.ledger.day(self.clock.now_ms());let ledger=&mut self.ledger.value;
+        let given_empty=days.is_empty();
         let first=ledger.days.keys().next().filter(|d|**d<today).unwrap_or(&today).clone();
         days.retain(|day,_|*day<first);
+        if days.is_empty()&&!given_empty {return false;}
         // Noon in UTC says the local day in every time zone; the hour itself is nobody's business.
         // A clock can be behind a day that is already counted. Do not write the import into that past:
         // future counts would then have grown up without materials that suddenly appear behind them.
