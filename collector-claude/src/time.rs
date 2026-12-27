@@ -30,7 +30,14 @@ pub fn parse_iso_ms(s: &str) -> Option<u64> {
     } else if b.len() != 20 {
         return None;
     }
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || sec > 60 {
+    let days_in_month = match mo {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if !(1..=days_in_month).contains(&d) || h > 23 || mi > 59 || sec > 60 {
         return None;
     }
     let days = days_from_civil(y, mo, d);
@@ -79,6 +86,42 @@ mod tests {
     fn rejects_bad_shapes() {
         for s in ["", "2026-10-12", "2026-10-12T12:00:01+01:00", "2026-13-12T12:00:01Z", "2026-10-12T12:00:01.Z", "xxxx-10-12T12:00:01Z"] {
             assert_eq!(parse_iso_ms(s), None, "{s}");
+        }
+    }
+
+    #[test]
+    fn rejects_impossible_calendar_dates() {
+        for s in [
+            "2026-02-30T00:00:00Z",
+            "2026-02-31T00:00:00Z",
+            "2026-04-31T00:00:00Z",
+            "2026-06-31T00:00:00Z",
+            "2026-09-31T00:00:00Z",
+            "2026-11-31T00:00:00Z",
+            "2025-02-29T00:00:00Z",
+            "2100-02-29T00:00:00Z",
+        ] {
+            assert_eq!(parse_iso_ms(s), None, "{s}");
+        }
+    }
+
+    #[test]
+    fn accepts_last_day_of_month() {
+        for (last_day, next_month) in [
+            ("2026-01-31T23:59:59.999Z", "2026-02-01T00:00:00Z"),
+            ("2026-02-28T23:59:59.999Z", "2026-03-01T00:00:00Z"),
+            ("2024-02-29T23:59:59.999Z", "2024-03-01T00:00:00Z"),
+            ("2000-02-29T23:59:59.999Z", "2000-03-01T00:00:00Z"),
+            ("2026-04-30T23:59:59.999Z", "2026-05-01T00:00:00Z"),
+            ("2026-06-30T23:59:59.999Z", "2026-07-01T00:00:00Z"),
+            ("2026-09-30T23:59:59.999Z", "2026-10-01T00:00:00Z"),
+            ("2026-11-30T23:59:59.999Z", "2026-12-01T00:00:00Z"),
+        ] {
+            assert_eq!(
+                parse_iso_ms(last_day).unwrap() + 1,
+                parse_iso_ms(next_month).unwrap(),
+                "{last_day}"
+            );
         }
     }
 
