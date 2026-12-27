@@ -198,20 +198,26 @@ fn random_event(rng: &mut Rng, now: u64) -> AgentEvent {
     let parent = if rng.below(3) == 0 { Some(id(rng)) } else { None };
     let agent = if rng.below(2) == 0 { "claude" } else { "codex" };
     let with_request = matches!(kind, "needs_permission" | "needs_answer" | "answered" | "tool_end") && rng.below(2) == 0;
+    let sources = ["hook", "log", "registry", "process", "poll"];
+    let source = sources[rng.below(sources.len() as u64) as usize];
+    let turn_id = if rng.below(2) == 0 { Some(id(rng)) } else { None };
+    let request_id = if with_request { Some(id(rng)) } else { None };
+    let confidence = if rng.below(3) == 0 { "inferred" } else { "exact" };
+    let root_id = format!("{:032x}", rng.below(4) + 1);
     let mut v = json!({
         "v": 1,
         "agent": agent,
         "instance": instance,
         "parent": parent,
-        "root_id": format!("{:032x}", rng.below(4) + 1),
+        "root_id": root_id,
         "account_id": null,
         "session_id": null,
-        "turn_id": if rng.below(2) == 0 { Some(id(rng)) } else { None },
-        "request_id": if with_request { Some(id(rng)) } else { None },
+        "turn_id": turn_id,
+        "request_id": request_id,
         "host": "cli",
         "kind": kind,
-        "source": ["hook", "log", "registry", "process", "poll"][rng.below(5) as usize],
-        "confidence": if rng.below(3) == 0 { "inferred" } else { "exact" },
+        "source": source,
+        "confidence": confidence,
         "t": now,
     });
     if rng.below(3) == 0 {
