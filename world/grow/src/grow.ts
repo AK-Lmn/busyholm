@@ -93,26 +93,26 @@ export function grow(seed: number, ledger: Ledger, choices: Choices, options: Gr
   const hooksDay = ledger.hooks_first_connected_day === null ? null : dayNumber(ledger.hooks_first_connected_day);
 
   const start = Math.min(founded, liveDays.length > 0 ? liveDays[0]! : founded);
-  let end: number;
-  if (options.asOfDay !== undefined) {
-    end = Math.max(dayNumber(options.asOfDay), founded);
-  } else {
-    end = founded;
-    if (liveDays.length > 0) end = Math.max(end, liveDays[liveDays.length - 1]!);
-    if (entries.length > 0) end = Math.max(end, entries[entries.length - 1]!.n);
-    if (hooksDay !== null) end = Math.max(end, hooksDay);
-  }
-  // An import after quiet days is a later day to fold to, but it says nothing about activity: the streak and the building
-  // site stay as they were shown until something new is counted.
-  const lastKnown = end;
-  if (options.asOfDay === undefined && ledger.backfill !== null) end = Math.max(end, Math.floor(ledger.backfill.imported_at / 86_400_000));
+  let inputEnd = founded;
+  if (liveDays.length > 0) inputEnd = Math.max(inputEnd, liveDays[liveDays.length - 1]!);
+  if (entries.length > 0) inputEnd = Math.max(inputEnd, entries[entries.length - 1]!.n);
+  if (hooksDay !== null) inputEnd = Math.max(inputEnd, hooksDay);
+  let end: number = options.asOfDay === undefined ? inputEnd : Math.max(dayNumber(options.asOfDay), founded);
 
   // ---- History backfill: the same daily curves, summed, then capped (SPEC 4.5).
   const backfill = ledger.backfill === null ? null : aggregateDays(ledger.backfill.days);
   const backfillAward = backfill === null ? null : awardBackfill(backfill);
   // It arrives on the day of the import, so an island that stands already is not worked out again: earlier materials
   // would choose other variants and could take a finished building back. A new island imports on its founding day.
-  const importDay = ledger.backfill === null ? founded : Math.max(founded, Math.floor(ledger.backfill.imported_at / 86_400_000));
+  // A wrong clock can stamp the import inside days that are already counted. Never deliver it there; put it after
+  // the last input instead. A correct stamp on that last day itself is a same-day import and stays there.
+  const stampedImportDay = ledger.backfill === null ? founded : Math.floor(ledger.backfill.imported_at / 86_400_000);
+  let importDay = Math.max(founded, stampedImportDay);
+  if (ledger.backfill !== null && stampedImportDay < inputEnd && inputEnd > founded) importDay = inputEnd + 1;
+  // An import after quiet days is a later day to fold to, but it says nothing about activity: the streak and the building
+  // site stay as they were shown until something new is counted.
+  const lastKnown = end;
+  if (options.asOfDay === undefined && ledger.backfill !== null) end = Math.max(end, importDay);
 
   // ---- Fold state.
   const stock: Purse = { planks: 0, stone: 0, seeds: 0 };

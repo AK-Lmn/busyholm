@@ -110,6 +110,27 @@ test("an old island keeps every building, its look and its day when a history is
   assert.ok(changed > 20, `the materials built something in ${changed} cases`);
 });
 
+test("a backfill stamped inside the counted past arrives after the last input, not inside it", () => {
+  const counts: Counts = { ...big, turns: 8, working_seconds: 3600, sessions: 1 };
+  const stamp = (day: string) => dayNumber(day) * 86_400_000 + 43_200_000;
+  const old: Ledger = {
+    schema_version: 1, privacy: { containsText: false }, seed: 17, founded_day: "2026-10-01",
+    hooks_first_connected_day: null,
+    days: {
+      "2026-10-01": { claude: counts },
+      "2026-10-10": { claude: counts },
+    },
+    backfill: null,
+  };
+  const imported: Ledger = { ...clone(old), backfill: { imported_at: stamp("2026-10-05"), days: { "2020-01-01": { claude: counts } } } };
+  for (const asOfDay of ["2026-10-04", "2026-10-09", "2026-10-10"]) {
+    assert.deepEqual(grow(17, imported, EMPTY_CHOICES, { asOfDay }), grow(17, old, EMPTY_CHOICES, { asOfDay }), asOfDay);
+  }
+  const w = grow(17, imported, EMPTY_CHOICES);
+  assert.equal(w.as_of_day, "2026-10-11");
+  assert.equal(w.structures.find((s) => s.id === "founders_stone")?.completed_day, "2026-10-11");
+});
+
 // The pages call grow() without a day, so the world stands at the last activity until something new is counted.
 test("an import after quiet days makes nothing look worse, as the pages show it", () => {
   let hadStreak = 0;
