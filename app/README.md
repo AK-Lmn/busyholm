@@ -181,12 +181,12 @@ The hub runs any `Collector` (trait in `src/hub.rs`): it restarts a failed or pa
 
 ## Acceptance tests (SPEC 9.1 WP-02)
 
-| Where | Command | Status on 2026-10-12 |
+| Where | Command | Status on 2026-10-12, if no other date is given |
 |---|---|---|
 | Pure logic, any OS | `cd src-tauri && cargo test` | 153 of 153 pass on macOS on 2026-10-12 (155 with `--features collector`); includes the placement matrix for test 3, click-through and hover-fade, hub, mock, settings, data folder, idle-trigger gate, the per-display fullscreen rules (`tests/fullscreen.rs`), the hit-rectangle store (`tests/clickthrough.rs`) and the release guard |
 | macOS, this Mac | `bash tests/macos/run-acceptance.sh` | 14 pass, 0 fail, 3 blocked, the same on three back-to-back runs. Blocked: real synthetic clicks (needs the Accessibility/PostEvent permission, so click routing is checked with the window server's own hit test instead) and the Dock-left, auto-hide and 150% cells of test 3 on real hardware (would change this Mac's settings; covered by the placement matrix). One startup stall (no strip window after the first snapshot) was seen once early on and not reproduced in four full runs since; the harness now keeps a stack sample if it happens |
 | Windows | `tests/windows/acceptance.ps1 -Binary ...` | GitHub's Windows Server 2025, December 2026, in CI: 16 pass, 0 fail, 1 blocked (needs two displays), at 100% and, after `scale.ps1`, at 150%. With a virtual second display, not in CI: 18 pass, 0 fail |
-| Windows, a user's first day | `tests/windows/first-day.ps1 -Binary ...` | @@DAY@@ |
+| Windows, a user's first day | `tests/windows/first-day.ps1 -Binary ...` | GitHub's Windows Server 2025, December 2026, in CI at 150%: 37 of 37 pass; at 100%, with a virtual second display and with the app from its own setup program as well. The setup, both agents with their real hook lines, a turn that starts, waits and ends, the import, the panel, the tray menu, the scene, the shortcut, the login entry, a new helper after an update, quitting and "Delete everything", with real clicks and an invented home folder |
 | Linux X11 | `tests/linux/acceptance.sh [out dir]` (starts Xvfb, openbox and a private D-Bus itself) | Ubuntu 24.04 aarch64 VM: 32 pass, 0 fail, 4 blocked, including the strip withheld under Openbox (details window instead) and the layout and click suites under Metacity; cargo test passes there too. Test 3 in six cells (no panel, bottom panel, top panel, scale 2, scale 2 with panel, panel appearing at runtime); test 4 hide and return in about 0.25 s; test 5 struts, DOCK type, work area shrinks, no upward creep. Click routing passes with no window manager and under metacity, and fails under Openbox, Fluxbox, Xfwm4 and IceWM (see Known limits) |
 
 ## Ambient mode acceptance tests (SPEC 9.1 WP-12)
