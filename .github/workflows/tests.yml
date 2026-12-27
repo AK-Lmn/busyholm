@@ -59,3 +59,33 @@ jobs:
             echo "expected exit 1 (leak found) for a planted canary, got $rc" >&2
             exit 1
           fi
+
+  # The app is a Rust workspace of its own, so the job above does not test it. Its macOS code needs a Mac.
+  app:
+    name: app (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Run app script tests
+        run: npm run test:scripts
+        working-directory: app
+      - name: Put the pages together that the app embeds
+        run: npm run assemble
+        working-directory: app
+      - name: Run app tests
+        run: cargo test --locked --features collector --no-fail-fast
+        working-directory: app/src-tauri
