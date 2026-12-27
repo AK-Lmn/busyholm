@@ -330,6 +330,62 @@ fn a_status_line_edited_by_a_third_party_keeps_their_edit_and_gets_the_users_com
     assert_eq!(after["statusLine"]["padding"], 1);
 }
 
+/// A restored or edited file can hold our status line around, or together with, something of the user that the record knows
+/// nothing about. Disconnect took that out too, or put another line in its place, without a word (0.1.6 and older).
+#[test]
+fn a_status_line_that_is_not_the_recorded_one_is_left_in_place() {
+    let own = |command: &str| json!({ "model": "m", "statusLine": { "type": "command", "command": command, "padding": 1 } }).to_string();
+    let none = json!({ "model": "m" }).to_string();
+    // what the user had at the first connect, what at the second, and what the file holds after that
+    type Later = fn(first: &[u8], second: &[u8]) -> Vec<u8>;
+    let restored: Later = |first, _| first.to_vec();
+    let typed: Later = |_, second| {
+        let mut v = parse(second);
+        v["statusLine"]["command"] = (v["statusLine"]["command"].as_str().unwrap().to_string() + "; echo typed").into();
+        v.to_string().into_bytes()
+    };
+    for (name, first, second, later) in [
+        ("around a line without a record", own("echo mine"), none.clone(), restored),
+        ("around another line", own("echo mine"), own("echo other"), restored),
+        ("no line restored over one", none.clone(), own("echo other"), restored),
+        ("with text behind it", none.clone(), none.clone(), typed),
+        ("around a line, with text behind it", own("echo mine"), own("echo mine"), typed),
+    ] {
+        let sb = sandbox();
+        sb.write_settings(first.as_bytes());
+        sb.install(&[Component::ClaudeHooks, Component::ClaudeStatusline]);
+        let old = sb.read_settings();
+        sb.disconnect(&[Component::ClaudeStatusline]);
+        let mut v = parse(&sb.read_settings());
+        match parse(second.as_bytes()).get("statusLine") {
+            Some(s) => v["statusLine"] = s.clone(),
+            None => drop(v.as_object_mut().unwrap().remove("statusLine")),
+        }
+        sb.write_settings(v.to_string().as_bytes());
+        sb.install(&[Component::ClaudeStatusline]);
+        let now = later(&old, &sb.read_settings());
+        sb.write_settings(&now);
+
+        let refused = sb.installer().delete_everything().unwrap_err().to_string();
+        assert!(refused.contains("left in place"), "{name}: {refused}");
+        assert_eq!(sb.read_settings(), now, "{name}: Delete everything");
+        let plan = sb.disconnect(&[Component::ClaudeStatusline]);
+        assert_eq!(sb.read_settings(), now, "{name}");
+        assert!(plan.notes.iter().any(|n| n.contains("left in place")), "{name}: {:?}", plan.notes);
+
+        // The rest still goes, and the entry stays until the user has settled the line.
+        let plan = sb.disconnect(&[]);
+        assert!(plan.notes.iter().any(|n| n.contains("left in place")), "{name}: {:?}", plan.notes);
+        let left = parse(&sb.read_settings());
+        assert_eq!((left.get("hooks"), &left["statusLine"]), (None, &parse(&now)["statusLine"]), "{name}");
+        assert!(sb.layout.shim_path().exists(), "{name}: the line still needs it");
+        sb.write_settings(own("echo settled").as_bytes());
+        sb.disconnect(&[]);
+        assert_eq!(sb.read_settings(), own("echo settled").as_bytes(), "{name}");
+        assert!(sb.manifest().entries.is_empty(), "{name}");
+    }
+}
+
 #[test]
 fn a_missing_saved_status_line_does_not_block_the_other_disconnects() {
     let sb = sandbox();
