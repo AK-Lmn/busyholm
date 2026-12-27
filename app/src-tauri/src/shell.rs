@@ -668,8 +668,11 @@ impl Core {
             .visible_on_all_workspaces(true)
             // Focus after prepare_ambient, which first remembers the frontmost app (macOS).
             .focused(false)
-            .initialization_script(self.boot_script("ambient"))
-            .build();
+            .initialization_script(self.boot_script("ambient"));
+        // The shadow of a window without a frame takes a border inside it, where the desktop shows through.
+        #[cfg(windows)]
+        let r = r.shadow(false);
+        let r = r.build();
         match r {
             Ok(w) => {
                 set_frame(&w, b, s);
