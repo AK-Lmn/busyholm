@@ -113,6 +113,7 @@ macOS only. A click on the bell (whoever waits longest), on a waiting resident, 
 - No permission is needed. Choosing the exact tab would need the right to control the terminal, which also lets a program read what is on its screen, so Busyholm does not ask for it.
 - The process id, the identifier and the app name stay in memory. Pages get the name only, the test log only whether an app was found. After a restart of Busyholm an agent can be reached again after its next hook.
 - The strip publishes HitRects only for the bell and the waiting residents; everything else stays click-through. On Windows and Linux it publishes none.
+- Residents that wait stand so close that their rectangles overlap. The one whose middle is nearest gets the click; within half a pixel of the line between two of them nothing happens (`world/renderer/src/pages/agent-at.ts`).
 - The notification plugin's own click tracking is not used: it asks twice a second about every notice that has not been cleared. `platform::on_notice_click` listens in on the delegate the plugin's library installs instead.
 
 ## Which agent folders are used
