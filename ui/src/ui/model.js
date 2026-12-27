@@ -454,6 +454,19 @@ export function localDay(ms) {
   return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 }
 
+/** What the history import counted, for the Founders' Stone. null without one. */
+export function historyCounts(ledger) {
+  const days = Object.values((ledger && ledger.backfill && ledger.backfill.days) || {});
+  if (!days.length) return null;
+  const sum = (k) => days.reduce((n, tools) => n + Object.values(tools).reduce((m, c) => m + (c[k] || 0), 0), 0);
+  return { days: days.length, turns: sum("turns"), sessions: sum("sessions"), hours: Math.round(sum("working_seconds") / 3600) };
+}
+
+export function historyText(c) {
+  const n = (v, one) => v.toLocaleString("en-US") + " " + one + (v === 1 ? "" : "s");
+  return [n(c.days, "day"), n(c.turns, "finished turn"), n(c.sessions, "session"), n(c.hours, "hour") + " of work"].join(", ");
+}
+
 /** The ledger without one day (to measure what that day earned). */
 export function ledgerWithout(ledger, day) {
   if (!ledger || !ledger.days || !(day in ledger.days)) return ledger;

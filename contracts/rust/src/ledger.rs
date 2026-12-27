@@ -50,6 +50,7 @@ pub type LedgerDayTotals = BTreeMap<Day, DayTotals>;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Backfill {
+    /// The local day of the import, as noon in UTC: `grow()` hands its materials out on that day.
     pub imported_at: Ms,
     /// At most 31 days.
     pub days: LedgerDays,

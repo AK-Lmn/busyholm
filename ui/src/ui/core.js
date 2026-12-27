@@ -141,6 +141,7 @@ export const onSnapshot = (cb) => listen("bh:snapshot", cb);
 export const onMoment = (cb) => listen("bh:moment", cb);
 export const onSettings = (cb) => listen("bh:settings", cb);
 export const onWorldInputs = (cb) => listen("bh:world-inputs", cb);
+export const onHistory = (cb) => listen("bh:history", cb);
 export const onConnectStatus = (cb) => listen("bh:connect-status", cb);
 
 // ---------------------------------------------------------------------------------------------
@@ -183,6 +184,12 @@ export async function getWorldInputs() {
   if (r.noCore) return clone(boot().world_inputs || null);
   if (r.ok) return r.value || null;
   return boot().world_inputs || null;
+}
+
+/** The opt-in history import: { state: "off" | "reading" | "done" | "nothing" | "failed", done?, total? }. */
+export async function history() {
+  const r = await call("bh_history");
+  return r.ok && r.value ? r.value : { state: "off" };
 }
 
 export async function open(surface) {

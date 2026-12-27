@@ -63,7 +63,7 @@ test("a small history earns what its days earn, under the cap", () => {
   assert.ok(a.stone - b.stone > 0 && a.stone - b.stone < BACKFILL_CAP.stone);
 });
 
-test("the Founders' Stone is engraved with the history's counts and stands from the founding day", () => {
+test("the Founders' Stone is engraved with the history's counts and stands from the day of the import", () => {
   const l = ledgerWithBackfill(5, { claude: { ...big, turns: 10, sessions: 2, working_seconds: 7200 }, codex: { ...big, turns: 4, sessions: 1, working_seconds: 1800 } });
   const w = grow(l.seed, l, EMPTY_CHOICES);
   assert.deepEqual(w.founders_stone, { days: 5, turns: 70, sessions: 15, working_hours: 12.5 });
@@ -86,4 +86,51 @@ test("no backfill, or a backfill with no days, means no Founders' Stone", () => 
     assert.equal(w.founders_stone, null);
     assert.ok(!w.structures.some((s) => s.id === "founders_stone"));
   }
+});
+
+test("an old island keeps every building, its look and its day when a history is imported later", () => {
+  let changed = 0;
+  for (let i = 0; i < 400; i++) {
+    const c = genCase(0x1ed, i);
+    const today = dayString(Math.max(dayNumber(c.ledger.hooks_first_connected_day ?? c.ledger.founded_day), dayNumber(c.ledger.founded_day), ...Object.keys(c.ledger.days).map(dayNumber), ...c.choices.log.map((e) => dayNumber(e.day))) + 1);
+    const old = { ...clone(c.ledger), backfill: null };
+    const counts = { ...big, turns: 12, working_seconds: 9000, sessions: 2 };
+    const imported: Ledger = { ...old, backfill: { imported_at: dayNumber(today) * 86_400_000 + 43_200_000, days: { "2020-01-01": { claude: counts }, "2020-01-02": { codex: counts }, "2020-01-03": { claude: counts } } } };
+    const yesterday = { asOfDay: dayString(dayNumber(today) - 1) };
+    assert.deepEqual(grow(c.seed, imported, c.choices, yesterday), grow(c.seed, old, c.choices, yesterday), `case ${i}: the past is the past`);
+    const before = grow(c.seed, old, c.choices, { asOfDay: today });
+    const after = grow(c.seed, imported, c.choices);
+    assert.equal(after.as_of_day, today);
+    for (const s of before.structures.filter((x) => x.status === "complete")) {
+      assert.deepEqual(after.structures.find((x) => x.id === s.id), s, `case ${i}: ${s.id}`);
+    }
+    if (after.structures.filter((s) => s.status === "complete").length > before.structures.filter((s) => s.status === "complete").length + 1) changed++;
+    assert.equal(after.structures.find((s) => s.id === "founders_stone")?.completed_day, today);
+  }
+  assert.ok(changed > 20, `the materials built something in ${changed} cases`);
+});
+
+// The pages call grow() without a day, so the world stands at the last activity until something new is counted.
+test("an import after quiet days makes nothing look worse, as the pages show it", () => {
+  let hadStreak = 0;
+  for (let i = 0; i < 1000; i++) {
+    const c = genCase(0x1ed, i);
+    const old = { ...clone(c.ledger), backfill: null };
+    const before = grow(c.seed, old, c.choices);
+    const counts = { ...big, turns: 12, working_seconds: 9000, sessions: 2 };
+    const day = dayNumber(before.as_of_day) + (i % 15);
+    const after = grow(c.seed, { ...old, backfill: { imported_at: day * 86_400_000 + 43_200_000, days: { "2020-01-01": { claude: counts } } } }, c.choices);
+    assert.deepEqual(after.stats, before.stats, `case ${i}`);
+    // The new seeds may pay for one that was chosen that day.
+    for (const d of before.decorations) assert.deepEqual(after.decorations.find((x) => x.id === d.id), d, `case ${i}: ${d.id}`);
+    assert.deepEqual(after.milestones, before.milestones, `case ${i}`);
+    for (const s of before.structures) {
+      const now = after.structures.find((x) => x.id === s.id)!;
+      if (s.status === "complete") assert.deepEqual(now, s, `case ${i}: ${s.id}`);
+      assert.ok(now.progress >= s.progress && now.stage >= s.stage, `case ${i}: ${s.id}`);
+      if (s.status === "building") assert.ok(now.status === "building" || now.status === "complete", `case ${i}: ${s.id} is ${now.status}`);
+    }
+    if (before.stats.streak_days > 0 && i % 15 > 3) hadStreak++;
+  }
+  assert.ok(hadStreak > 50, `${hadStreak} islands had a streak and quiet days`);
 });

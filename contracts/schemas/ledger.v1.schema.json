@@ -46,7 +46,7 @@
       "$ref": "#/$defs/dayTotals"
     },
     "backfill": {
-      "description": "The opt-in history import (SPEC 4.5), kept apart from live days so grow() can cap what it awards and engrave the Founders' Stone. null when never imported.",
+      "description": "The opt-in history import (SPEC 4.5), kept apart from live days so grow() can cap what it awards and engrave the Founders' Stone. null when never imported. imported_at says the local day of the import as noon in UTC.",
       "anyOf": [
         {
           "type": "null"

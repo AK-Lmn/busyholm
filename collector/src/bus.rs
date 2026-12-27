@@ -1,5 +1,5 @@
 use std::{collections::VecDeque, sync::{Arc, Condvar, Mutex}, sync::mpsc::{RecvError, RecvTimeoutError, TryRecvError}, time::{Duration,Instant}};
-use busyholm_contracts::{AgentEvent, Snapshot, Moment, Ledger, Validate, common::Tool, snapshot::HooksStatus, agent_event::EventKind};
+use busyholm_contracts::{ledger::LedgerDays, AgentEvent, Snapshot, Moment, Ledger, Validate, common::Tool, snapshot::HooksStatus, agent_event::EventKind};
 use serde::Serialize;
 
 #[derive(Debug, Clone)]
@@ -9,6 +9,8 @@ pub enum CollectorInput {
     Hooks { tool: Tool, status: HooksStatus },
     /// An adapter saw a file notice: poll the adapters now (`Waker`, review r1 M5).
     Wake,
+    /// What the history import counted (SPEC 4.5).
+    History(LedgerDays),
     Shutdown,
     /// Stop without writing the final flush ("Delete everything", review r3 P1-B).
     ShutdownWithoutFlush,
@@ -50,6 +52,7 @@ impl EventSender {
         if events.len()>64 || events.iter().any(|e| e.validate().is_err()) {return Err(SendError::InvalidEvent);}
         self.enqueue(CollectorInput::Rebuild(events))
     }
+    pub fn history(&self, days:LedgerDays)->Result<(),SendError> {self.enqueue(CollectorInput::History(days))}
     /// A handle adapters keep to ask for an early poll (review r1 M5).
     pub fn waker(&self)->Waker {Waker{shared:self.shared.clone()}}
     /// Installer reports must survive a full data queue. Keep their sequence relative to

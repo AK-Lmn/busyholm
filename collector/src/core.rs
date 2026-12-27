@@ -1,5 +1,5 @@
 use std::{collections::{BTreeMap,BTreeSet},sync::Arc};
-use busyholm_contracts::{AgentEvent,Ledger,Snapshot,Moment,Validate,
+use busyholm_contracts::{ledger::{Backfill,LedgerDays},AgentEvent,Ledger,Snapshot,Moment,Validate,
     agent_event::{EventKind as E,EventSource,EventLimit,Notification},
     common::{Confidence,NeedsYouReason,Tool,Version,Privacy},
     snapshot::{AgentState as S,SnapshotAgent,ToolStatus,HooksStatus,Presence,Attention,Coverage,CoverageReason},
@@ -552,6 +552,19 @@ impl Collector {
         self.dirty=true;Ok(self.emit(Vec::new()))
     }
     pub fn ledger(&self)->&Ledger {&self.ledger.value}
+    /// Takes the counts of the history import, once: days before the first one counted here, and never today. They arrive
+    /// today, so nothing that stands already is worked out again. False when nothing was taken.
+    pub fn import_history(&mut self,mut days:LedgerDays)->bool {
+        let today=self.ledger.day(self.clock.now_ms());let ledger=&mut self.ledger.value;
+        let first=ledger.days.keys().next().filter(|d|**d<today).unwrap_or(&today).clone();
+        days.retain(|day,_|*day<first);
+        // Noon in UTC says the local day in every time zone; the hour itself is nobody's business.
+        let noon=today.parse::<jiff::civil::Date>().ok().and_then(|d|d.at(12,0,0,0).to_zoned_datetime(jiff::tz::TimeZone::UTC).ok()).map(|z|z.timestamp().as_millisecond() as u64);
+        let (Some(imported_at),None,false)=(noon,&ledger.backfill,days.is_empty()) else {return false;};
+        let before=ledger.clone();ledger.backfill=Some(Backfill{imported_at,days});
+        if ledger.validate().is_err() {*ledger=before;return false;}
+        true
+    }
     pub fn load_ledger(&mut self,ledger:Ledger)->Result<(),CoreError> {ledger.validate().map_err(|_|CoreError::InvalidEvent)?;self.ledger.value=ledger;Ok(())}
     pub fn quick_answers(&self)->u32 {self.quick}
     pub fn diagnostics(&self)->serde_json::Value {serde_json::json!({"invalid_events":self.invalid,"rejected_events":self.rejected})}

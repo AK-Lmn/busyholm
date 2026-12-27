@@ -58,6 +58,7 @@ Before any page script runs, the core sets `window.__BUSYHOLM_BOOT__`:
 | `bh:snapshot` | Snapshot v2 | Coalesced to at most 4 per second; the newest always arrives. |
 | `bh:moment` | Moment v1 | Immediately, never coalesced. |
 | `bh:settings` | Settings v1 | After any settings change. |
+| `bh:history` | `{ state: "off" \| "reading" \| "done" \| "nothing" \| "failed", done?, total?, unread? }` | While the opt-in history import runs, at most twice a second. `done` and `total` count log files and come with `reading`; `unread` comes with `done` and counts the files that could not be read whole. |
 | `bh:world-inputs` | `{ seed, ledger: Ledger v1, choices: Choices v1 }` | When the collector hands over a ledger (its output, or its periodic rewrite of `ledger.json`, checked every 30 s) or `choices.json` changes. Coalesced (bursts within 250 ms become one event) and never repeated when nothing changed. |
 | `bh:strip-fade` | `{ on: bool }` | Strip only. Hover-fade (SPEC 6.3): `on` means fade the scenery to 20%, `off` comes when the cursor leaves the strip or reaches a HitRect: over the bell or whoever waits, the strip never stays faded and takes the click. |
 | `bh:visibility` | `{ visible: bool, reason: "shown" \| "hidden" \| "fullscreen" \| "ambient" \| "occluded" }` | Strip. Render at 0 fps while `visible` is false (SPEC 6.6). |
@@ -75,6 +76,7 @@ Before any page script runs, the core sets `window.__BUSYHOLM_BOOT__`:
 | `bh_ambient_exit` | none | nothing | Ambient page: call on any key, click or mouse move over 8 px (SPEC 6.4). |
 | `bh_get_settings` | none | Settings v1 | |
 | `bh_set_settings` | `{ settings: Settings v1, base?: Settings v1 }` | Settings v1 or an error string | Send the copy edited as `base` so unrelated tray and window changes survive. Without it the whole object is replaced. The core validates, writes atomically and broadcasts `bh:settings`. |
+| `bh_history` | none | the payload of `bh:history` | |
 | `bh_open` | `{ surface: "details" \| "settings" \| "popover" \| "ambient" }` | nothing | |
 | `bh_close` | none | nothing | Closes the calling window (popover, settings, details, ambient). |
 | `bh_agent_apps` | none | `{ [agent id]: app name }` | The agents that can be reached and the name of the app they run in. Empty on Windows and Linux. |
@@ -213,7 +215,7 @@ Old WP-02 shell-only measurement of a placeholder page on this Mac (2026-10-12, 
 
 ## Known limits and follow-ups
 
-- **Click activation is structurally prevented, not yet observed.** The strip is a non-activating panel that cannot become key, and the frontmost app stays frontmost when the strip appears; a real click on a resident could not be posted on this Mac (no Accessibility permission for this session). Grant it to the terminal and rerun test 1 to close this.
+- **Clicks on a notice.** Real clicks on the bell, on a waiting resident and on the arrow of a row were tested on macOS (GitHub's runner, December 2026): the agent's app comes forward. A real click on a notice was not, since that system showed none.
 - **Strip switched off.** If it is off when Busyholm starts, its window and page are not made until it is switched on. When it is switched off while Busyholm runs, the window is hidden and its page stops drawing.
 - **Occlusion.** In Behind-windows mode a covered strip should render at 0 fps (SPEC 6.6); the shell does not yet report occlusion (pages can use `document.visibilityState` meanwhile).
 - **Windows and Linux** behaviour is compile-checked here and tested only where stated above. The Windows acceptance script could not be run red or green on this Mac; it has not been run yet.

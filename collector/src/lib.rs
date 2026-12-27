@@ -9,6 +9,7 @@ pub mod receiver;
 pub mod usage;
 pub mod waits;
 pub mod ledger;
+pub mod history;
 pub mod private_io;
 pub mod service;
 pub mod stdio;

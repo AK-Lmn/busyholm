@@ -4,7 +4,7 @@
 //
 // The world is folded one local day at a time, from the founding day (or the first counted day, if
 // earlier) through the as-of day. Each day:
-//   1. the founding crate (founding day) and the capped history backfill (founding day) arrive;
+//   1. the founding crate (founding day) and the capped history backfill (the day it was imported) arrive;
 //   2. the day's counts become planks, stone and seeds (economy in config.ts);
 //   3. the stockpile is delivered, one structure at a time, to the first eligible structure in the
 //      build order in force that day; a structure completes the moment its full cost is delivered;
@@ -102,10 +102,17 @@ export function grow(seed: number, ledger: Ledger, choices: Choices, options: Gr
     if (entries.length > 0) end = Math.max(end, entries[entries.length - 1]!.n);
     if (hooksDay !== null) end = Math.max(end, hooksDay);
   }
+  // An import after quiet days is a later day to fold to, but it says nothing about activity: the streak and the building
+  // site stay as they were shown until something new is counted.
+  const lastKnown = end;
+  if (options.asOfDay === undefined && ledger.backfill !== null) end = Math.max(end, Math.floor(ledger.backfill.imported_at / 86_400_000));
 
   // ---- History backfill: the same daily curves, summed, then capped (SPEC 4.5).
   const backfill = ledger.backfill === null ? null : aggregateDays(ledger.backfill.days);
   const backfillAward = backfill === null ? null : awardBackfill(backfill);
+  // It arrives on the day of the import, so an island that stands already is not worked out again: earlier materials
+  // would choose other variants and could take a finished building back. A new island imports on its founding day.
+  const importDay = ledger.backfill === null ? founded : Math.max(founded, Math.floor(ledger.backfill.imported_at / 86_400_000));
 
   // ---- Fold state.
   const stock: Purse = { planks: 0, stone: 0, seeds: 0 };
@@ -133,6 +140,8 @@ export function grow(seed: number, ledger: Ledger, choices: Choices, options: Gr
   let lifetimeTurns = 0;
   let activeDays = 0;
   let streak = 0;
+  let shownStreak = 0;
+  let shownSite: ProgressionStructureId | null = null;
   let restInWeek = 0;
   let week = weekStart(start);
   let progressionComplete = 0;
@@ -144,8 +153,8 @@ export function grow(seed: number, ledger: Ledger, choices: Choices, options: Gr
     // 1. Founding crate and backfill.
     if (d === founded) {
       add(stock, earned, FOUNDING_CRATE.planks * 2, FOUNDING_CRATE.stone * 2, FOUNDING_CRATE.seeds * 2);
-      if (backfillAward !== null) add(stock, earned, backfillAward.planks, backfillAward.stone, backfillAward.seeds);
     }
+    if (backfillAward !== null && d === importDay) add(stock, earned, backfillAward.planks, backfillAward.stone, backfillAward.seeds);
 
     // 2. The day's counts.
     const finishedActive = activeDays; // active days before today: what day conditions may count
@@ -162,6 +171,7 @@ export function grow(seed: number, ledger: Ledger, choices: Choices, options: Gr
       restInWeek++;
       if (restInWeek > STREAK_REST_DAYS_PER_WEEK) streak = 0;
     }
+    if (d <= lastKnown) shownStreak = streak;
     const seenBeforeToday: readonly Tool[] = toolsSeen.slice();
     if (agg !== undefined) {
       add(stock, earned, plankHalves(agg), stoneHalves(agg), seedHalves(active, streak));
@@ -232,11 +242,16 @@ export function grow(seed: number, ledger: Ledger, choices: Choices, options: Gr
     for (const { e } of todays) if (e.kind === "build_order") latestOrder = effectiveOrder(e.order);
     orderInForce = latestOrder;
 
+    if (d === lastKnown && target !== null) {
+      const b = builds.get(target)!;
+      if (b.planks + b.stone > 0) shownSite = target;
+    }
     skippedOnLastDay = skipped;
     finishedActiveAtEnd = finishedActive;
   }
 
   // ---- Output.
+  if (shownSite !== null && builds.get(shownSite)!.completedDay === null) target = shownSite;
   const structures: WorldStructure[] = [];
   structures.push({ id: "campfire", status: "complete", stage: STAGES, progress: 1, completed_day: dayString(founded) });
   structures.push({ id: "tent", status: "complete", stage: STAGES, progress: 1, completed_day: dayString(founded) });
@@ -245,8 +260,8 @@ export function grow(seed: number, ledger: Ledger, choices: Choices, options: Gr
   } else {
     structures.push({ id: "bell_post", status: "planned", stage: 0, progress: 0 });
   }
-  const stone = backfill === null ? null : foundersStone(backfill);
-  if (stone !== null) structures.push({ id: "founders_stone", status: "complete", stage: STAGES, progress: 1, completed_day: dayString(founded) });
+  const stone = backfill === null || importDay > end ? null : foundersStone(backfill);
+  if (stone !== null) structures.push({ id: "founders_stone", status: "complete", stage: STAGES, progress: 1, completed_day: dayString(importDay) });
 
   for (const id of completionOrder) {
     const b = builds.get(id)!;
@@ -285,7 +300,7 @@ export function grow(seed: number, ledger: Ledger, choices: Choices, options: Gr
     stats: {
       lifetime_turns: lifetimeTurns,
       active_days: Math.min(COUNT_MAX, activeDays),
-      streak_days: Math.min(COUNT_MAX, streak),
+      streak_days: Math.min(COUNT_MAX, shownStreak),
       tools_seen: toolsSeen,
     },
     founders_stone: stone,

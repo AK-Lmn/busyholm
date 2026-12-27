@@ -147,16 +147,19 @@ pub fn run_service(
             wait=wait.min(period.saturating_sub(now.saturating_sub(polled)));
         }
         let input=bus.receiver.recv_timeout(Duration::from_millis(wait.max(1)));
+        // Saved at once and in one piece, not with the next flush.
+        let history=matches!(input,Ok(CollectorInput::History(_)));
         let outputs=match input {
             Ok(CollectorInput::Event(e))=>core.ingest(e).unwrap_or_default(),
             Ok(CollectorInput::Rebuild(events))=>core.rebuild(events).unwrap_or_default(),
             Ok(CollectorInput::Hooks{tool,status})=>{core.set_hooks(tool,status);core.tick()},
+            Ok(CollectorInput::History(days))=>{core.import_history(days);Vec::new()},
             Ok(CollectorInput::Wake)=>{woken=true;Vec::new()},
             Ok(CollectorInput::ShutdownWithoutFlush)=>{flush_on_exit=false;break;},
             Ok(CollectorInput::Shutdown)|Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>break,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>core.tick(),
         };
-        let changed=!outputs.is_empty();
+        let changed=!outputs.is_empty()||history;
         if let Some(router)=&config.router {
             let since=clock.monotonic_ms().saturating_sub(polled);
             if since>=config.poll_ms||(woken&&since>=WAKE_MIN_MS) {let _=router.poll(&sender);polled=clock.monotonic_ms();woken=false;}

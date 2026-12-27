@@ -1,4 +1,4 @@
-use collector::{AdapterContext, AdapterError, Call, Waits};
+use collector::{AdapterContext, AdapterError, Call, Waits, history::{number, Kind, Record}};
 use collector::contracts::{AgentEvent, Validate, agent_event::{EventDetail, EventKind, EventLimit,
     EventSource, EventUsage, EndReason, StopReason}, common::{Activity, Confidence, Host,
     LimitWindow, Tool, Version, Window}};
@@ -135,15 +135,19 @@ struct ThreadSpawn<'a> { #[serde(default, borrow)] parent_thread_id: Option<&'a 
 
 fn usable_id(id: Option<&str>) -> Option<&str> { id.filter(|id| !id.is_empty() && id.len() <= MAX_RAW_ID) }
 
+fn parent_id<'a>(meta: &Meta<'a>) -> Option<&'a str> {
+    let nested = || meta.source.and_then(|s| serde_json::from_str::<SpawnSource<'_>>(s.get()).ok())
+        .and_then(|s| s.subagent).and_then(|s| s.thread_spawn).and_then(|s| s.parent_thread_id);
+    usable_id(meta.parent_thread_id.or_else(nested))
+}
+
 fn session(meta: Meta<'_>, ctx: &AdapterContext, root: &str) -> Option<Session> {
     // Codex's canonical rollout identity is payload.id. session_id is a legacy fallback.
     let raw = usable_id(meta.id).or_else(|| usable_id(meta.session_id))?;
     let host = meta.source.and_then(|s| serde_json::from_str::<NamedHost>(s.get()).ok())
         .map(Host::from).unwrap_or(Host::Other);
-    let nested_parent = meta.source.and_then(|s| serde_json::from_str::<SpawnSource<'_>>(s.get()).ok())
-        .and_then(|s| s.subagent).and_then(|s| s.thread_spawn).and_then(|s| s.parent_thread_id);
     let instance = ctx.instance(Tool::Codex, raw);
-    let parent = usable_id(meta.parent_thread_id.or(nested_parent)).map(|id| ctx.instance(Tool::Codex, id))
+    let parent = parent_id(&meta).map(|id| ctx.instance(Tool::Codex, id))
         .filter(|parent| parent != &instance);
     let session_id = parent.clone().unwrap_or_else(|| instance.clone());
     let account_id = usable_id(meta.creator_account_id).map(|id| ctx.instance(Tool::Codex, &format!("account:{id}")));
@@ -301,6 +305,40 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
         },
         _ => Some(Vec::new()),
     }
+}
+
+/// One rollout line for the opt-in history import. Bad and unknown lines are `None`.
+pub enum HistoryLine {
+    /// The first one names the file.
+    Header { main: bool },
+    Record(Record),
+}
+
+/// Reads the kind, the time and the turn id; the rest of the payload is skipped while parsing.
+pub fn history(line: &[u8]) -> Option<HistoryLine> {
+    let envelope: Envelope<'_> = serde_json::from_slice(line).ok()?;
+    let at = source_time(envelope.timestamp.and_then(|raw| serde_json::from_str(raw.get()).ok()));
+    let kind = match envelope.kind {
+        EnvelopeKind::SessionMeta => {
+            let meta: Meta<'_> = serde_json::from_str(envelope.payload?.get()).ok()?;
+            return Some(HistoryLine::Header { main: parent_id(&meta).is_none() });
+        },
+        EnvelopeKind::ResponseItem => Kind::Work,
+        EnvelopeKind::Event => {
+            let message: Message<'_> = serde_json::from_str(envelope.payload?.get()).ok()?;
+            // A fork copies the turns of its origin with their ids; without an id the time has to do.
+            let id = || usable_id(message.turn_id).map(number).or(at).unwrap_or(0);
+            match message.kind {
+                MessageKind::Started => Kind::Prompt,
+                MessageKind::Complete => Kind::End(id()),
+                MessageKind::Aborted => Kind::Interrupted(id()),
+                MessageKind::Tokens | MessageKind::Item => Kind::Work,
+                _ => return None,
+            }
+        },
+        _ => return None,
+    };
+    Some(HistoryLine::Record(Record { at: at?, kind }))
 }
 
 fn token_events(stream: &mut RolloutStream, session: &Session, message: Message<'_>, et: Option<u64>, ctx: &AdapterContext,

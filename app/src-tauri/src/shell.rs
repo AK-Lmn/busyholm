@@ -18,6 +18,7 @@ use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalP
 use crate::agent_apps::AgentApps;
 use crate::clickthrough::{self, ClickThrough, Sample};
 use crate::geometry::{self, MonitorInfo, Os, PRect, Placement};
+use crate::history_link::HistoryLink;
 use crate::hub::{Collector, FeedSender, Hub, HubConfig, Outlet};
 use crate::mock::{MockCollector, MockMode};
 use crate::opts::Opts;
@@ -123,6 +124,7 @@ pub struct Core {
     world_gen: AtomicU64,
     watch_registered: AtomicBool,
     apps: AgentApps,
+    history: HistoryLink,
     /// Work for the main thread, in order; see `on_main`.
     #[cfg(windows)]
     later: Mutex<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>>,
@@ -951,6 +953,7 @@ impl Core {
         if old.ambient.shortcut != new.ambient.shortcut {
             self.register_shortcuts();
         }
+        self.history.want(new.privacy.history_backfill);
         self.sync_tray();
     }
 
@@ -972,6 +975,7 @@ impl Core {
         self.apply_autostart(false);
         self.register_shortcuts();
         self.world.lock().unwrap().clear();
+        self.history.want(false);
         let _ = self.app.emit("bh:settings", &fresh);
     }
 
@@ -1119,11 +1123,27 @@ impl Outlet for TauriOutlet {
         if let Some(c) = self.app.try_state::<Arc<Core>>() {
             let c = c.inner();
             c.world.lock().unwrap().set_ledger(l.clone());
+            c.history.ledger(l);
             c.schedule_world_publish();
         }
     }
     fn note(&self, event: &str, data: serde_json::Value) {
         log(event, data);
+    }
+}
+
+/// The pages hear every step of the history import. One that found nothing or failed switches itself off, so the next
+/// start does not read everything again unasked.
+fn history_changed(app: &AppHandle, state: crate::history_link::State) {
+    use crate::history_link::State;
+    log("history", json!(state));
+    let _ = app.emit("bh:history", state);
+    if let (State::Nothing | State::Failed, Some(c)) = (state, app.try_state::<Arc<Core>>()) {
+        let _ = c.inner().update_settings(|store| {
+            let mut s = store.get().clone();
+            s.privacy.history_backfill = false;
+            store.set(s)
+        });
     }
 }
 
@@ -1142,23 +1162,23 @@ impl Collector for NullCollector {
     }
 }
 
-fn pick_collector(opts: &Opts, data_dir: &std::path::Path, hooks: crate::hooks_link::HooksLink, apps: AgentApps) -> Box<dyn Collector> {
+fn pick_collector(opts: &Opts, data_dir: &std::path::Path, hooks: crate::hooks_link::HooksLink, apps: AgentApps, history: HistoryLink) -> Box<dyn Collector> {
     if let Some(dir) = &opts.mock {
         let mode = if opts.mock_static { MockMode::Static } else { MockMode::Cycle { period: Duration::from_secs(3) } };
         return Box::new(MockCollector::new(dir.clone(), mode).with_pick(opts.mock_fixture.clone()));
     }
-    default_collector(data_dir, hooks, apps)
+    default_collector(data_dir, hooks, apps, history)
 }
 
 /// With the `collector` feature: the real WP-03 collector.
 #[cfg(feature = "collector")]
-fn default_collector(data_dir: &std::path::Path, hooks: crate::hooks_link::HooksLink, apps: AgentApps) -> Box<dyn Collector> {
-    Box::new(crate::collector_link::RealCollector::new(data_dir.to_path_buf()).with_hooks(hooks).with_apps(apps))
+fn default_collector(data_dir: &std::path::Path, hooks: crate::hooks_link::HooksLink, apps: AgentApps, history: HistoryLink) -> Box<dyn Collector> {
+    Box::new(crate::collector_link::RealCollector::new(data_dir.to_path_buf()).with_hooks(hooks).with_apps(apps).with_history(history))
 }
 
 /// Without it: the fixture mock in development builds, nothing in release builds.
 #[cfg(not(feature = "collector"))]
-fn default_collector(_data_dir: &std::path::Path, _hooks: crate::hooks_link::HooksLink, _apps: AgentApps) -> Box<dyn Collector> {
+fn default_collector(_data_dir: &std::path::Path, _hooks: crate::hooks_link::HooksLink, _apps: AgentApps, _history: HistoryLink) -> Box<dyn Collector> {
     if cfg!(debug_assertions) && crate::opts::repo_fixtures().exists() {
         return Box::new(MockCollector::new(crate::opts::repo_fixtures(), MockMode::Cycle { period: Duration::from_secs(3) }));
     }
@@ -1249,6 +1269,12 @@ fn bh_set_settings(core: CoreState<'_>, settings: serde_json::Value, base: Optio
         Some(base) => store.set_from_page(&base, s),
         None => store.set(s),
     })
+}
+
+/// How far the opt-in history import is: counts of files, never a name.
+#[tauri::command]
+fn bh_history(core: CoreState<'_>) -> crate::history_link::State {
+    core.history.state()
 }
 
 #[tauri::command]
@@ -1348,7 +1374,7 @@ pub fn run() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            bh_get_snapshot, bh_get_world_inputs, bh_hit_rects, bh_strip_visible, bh_visibility_ack, bh_renderer_stats, bh_ambient_exit, bh_get_settings, bh_set_settings, bh_open, bh_close, bh_page_event, bh_agent_apps, bh_go_to_agent,
+            bh_get_snapshot, bh_get_world_inputs, bh_hit_rects, bh_strip_visible, bh_visibility_ack, bh_renderer_stats, bh_ambient_exit, bh_get_settings, bh_set_settings, bh_history, bh_open, bh_close, bh_page_event, bh_agent_apps, bh_go_to_agent,
             wp11_glue::bh_connect_status, wp11_glue::bh_connect_preview, wp11_glue::bh_disconnect_preview, wp11_glue::bh_connect_apply, wp11_glue::bh_delete_everything, wp11_glue::bh_onboarding, wp11_glue::bh_third_party_notices
         ])
         .setup(move |app| {
@@ -1375,6 +1401,10 @@ pub fn run() {
                 world_gen: AtomicU64::new(0),
                 watch_registered: AtomicBool::new(false),
                 apps: AgentApps::new(),
+                history: HistoryLink::new({
+                    let app = h.clone();
+                    move |state| history_changed(&app, state)
+                }),
                 #[cfg(windows)]
                 later: Mutex::new(main_thread_queue(&h)),
             });
@@ -1397,8 +1427,9 @@ pub fn run() {
             core.start_idle_trigger();
             core.start_world_file_watch();
 
-            let hub = Hub::start(pick_collector(&opts, &core.data_dir, hooks.clone(), core.apps.clone()), Arc::new(TauriOutlet { app: h.clone() }), HubConfig::default());
+            let hub = Hub::start(pick_collector(&opts, &core.data_dir, hooks.clone(), core.apps.clone(), core.history.clone()), Arc::new(TauriOutlet { app: h.clone() }), HubConfig::default());
             *core.hub.lock().unwrap() = Some(hub);
+            core.history.want(core.settings().privacy.history_backfill);
 
             match platform::strip_support() {
                 StripSupport::Supported => {
