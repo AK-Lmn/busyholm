@@ -196,17 +196,20 @@ fn a_subagents_copies_do_not_take_the_turns_of_the_session() {
 }
 
 #[test]
-fn a_codex_fork_does_not_take_the_turns_of_its_origin() {
-    let h = Home::new("fork");
-    let turn = |n: u32, id: &str| [codex(&format!("2026-10-11T09:{n:02}:00.000Z"), "task_started", id), codex(&format!("2026-10-11T09:{:02}:00.000Z", n + 1), "task_complete", id)];
-    let origin: Vec<String> = [header("2026-10-11T09:00:00.000Z", "")].into_iter().chain(turn(1, "t1")).chain(turn(3, "t2")).collect();
-    let mut fork = vec![header("2026-10-11T09:10:00.000Z", r#","parent_thread_id":"p""#)];
-    fork.extend(origin.iter().cloned().chain(turn(11, "own")));
-    // The names start with the time a file was made, and a folder is read by name. Written in the other order here.
-    h.write("codex/sessions/2026/10/11/rollout-2026-10-11T09-10-00-aaaa.jsonl", &fork);
-    h.write("codex/sessions/2026/10/11/rollout-2026-10-11T09-00-00-bbbb.jsonl", &origin);
-    let [turns, _, _, _, sub] = numbers(&h.read(), "2026-10-11", Tool::Codex);
-    assert_eq!((turns, sub), (2, 1));
+fn a_codex_fork_does_not_take_the_turns_of_its_origin_in_either_file_order() {
+    for fork_first in [false, true] {
+        let h = Home::new(if fork_first { "fork-first" } else { "fork-second" });
+        let turn = |n: u32, id: &str| [codex(&format!("2026-10-11T09:{n:02}:00.000Z"), "task_started", id), codex(&format!("2026-10-11T09:{:02}:00.000Z", n + 1), "task_complete", id)];
+        let origin: Vec<String> = [header("2026-10-11T09:00:00.000Z", "")].into_iter().chain(turn(1, "t1")).chain(turn(3, "t2")).collect();
+        let mut fork = vec![header("2026-10-11T09:10:00.000Z", r#","parent_thread_id":"p""#)];
+        fork.extend(origin.iter().cloned().chain(turn(11, "own")));
+        // A clock that went backwards, a restored copy or a noncanonical name can put the fork first.
+        let (fork_name, origin_name) = if fork_first { ("rollout-a-fork.jsonl", "rollout-z-origin.jsonl") } else { ("rollout-z-fork.jsonl", "rollout-a-origin.jsonl") };
+        h.write(&format!("codex/sessions/2026/10/11/{fork_name}"), &fork);
+        h.write(&format!("codex/sessions/2026/10/11/{origin_name}"), &origin);
+        let [turns, _, _, _, sub] = numbers(&h.read(), "2026-10-11", Tool::Codex);
+        assert_eq!((turns, sub), (2, 1), "fork_first={fork_first}");
+    }
 }
 
 #[test]
