@@ -30,7 +30,7 @@ Early software, version 0.1.
 | Platform | State |
 |---|---|
 | macOS | The first target. Builds are **unsigned and not notarised**, so Gatekeeper will warn on first launch. |
-| Windows | No download. Builds from source, and its tests run on GitHub's Windows machine on every change; nobody uses it day to day yet. See [`app/README.md`](app/README.md). |
+| Windows | No download. It builds from source, and on GitHub's Windows Server 2025 its tests and a scripted first day of a user pass, on every change. What is missing there is in [`app/README.md`](app/README.md#known-limits-and-follow-ups). |
 | Linux | X11 only, experimental; the strip is withheld on window managers where click-through fails. Wayland has no strip yet (the details window is the fallback). |
 
 ## Install
