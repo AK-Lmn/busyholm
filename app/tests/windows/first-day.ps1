@@ -170,14 +170,14 @@ function Codex-Hook([string]$event, $more = @{}) {
 }
 # Windows 11 puts a new icon behind the arrow of the taskbar, where the user has to look for it as well.
 function Tray([bool]$right) {
-  $named = { param($in) if ($in) { $in.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition $AE::ControlTypeProperty, $Kinds::Button)) | Where-Object { $_.Current.Name -like 'Busyholm*' } | Select-Object -First 1 } }
+  $named = { param($in) if ($in) { $in.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition $AE::AutomationIdProperty, 'NotifyItemIcon')) | Where-Object { $_.Current.Name -like 'Busyholm*' } | Select-Object -First 1 } }
   $class = { param($c) $AE::RootElement.FindFirst($Scope::Children, (New-Object System.Windows.Automation.PropertyCondition $AE::ClassNameProperty, $c)) }
   $icon = & $named (& $class 'Shell_TrayWnd')
   if (-not $icon) {
     $r = (@(Read-Log) | Where-Object { $_.event -eq 'tray_rect' -and $_.data.rect } | Select-Object -Last 1).data.rect   # the arrow, then
     if (-not $r) { throw 'Windows gave the tray icon no place' }
-    $icon = & $named (& $class 'TopLevelWindowForXamlIsland')
-    if (-not $icon) { [BhDay]::Click([int]($r[0] + $r[2] / 2), [int]($r[1] + $r[3] / 2), $false); $icon = Wait-For 6 { & $named (& $class 'TopLevelWindowForXamlIsland') } }
+    $icon = & $named (& $class 'TopLevelWindowForOverflowXamlIsland')
+    if (-not $icon) { [BhDay]::Click([int]($r[0] + $r[2] / 2), [int]($r[1] + $r[3] / 2), $false); $icon = Wait-For 6 { & $named (& $class 'TopLevelWindowForOverflowXamlIsland') } }
     if (-not $icon) { Picture 'no tray icon'; throw 'no icon in the taskbar and none behind its arrow' }
     Start-Sleep -Milliseconds 400
   }
