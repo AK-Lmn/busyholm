@@ -8,7 +8,7 @@
 
     1  idle trigger: with a fake idle file (BUSYHOLM_FAKE_IDLE_FILE) and the gate override
        (BUSYHOLM_IDLE_TRIGGER=on): no scene at 299 s, a scene at 300 s; with BUSYHOLM_FAKE_MEDIA=on no scene.
-    2  exit: a hand-started scene closes within 100 ms (the best of three tries, and none over 1 s) of (a) a cursor move over 8 px (SetCursorPos),
+    2  exit: a hand-started scene closes within 100 ms (two of three tries, and none over 1 s) of (a) a cursor move over 8 px (SetCursorPos),
        (b) a real key press (SendInput), (c) a real click (SendInput); and the click is NOT delivered to
        a probe window placed underneath (the probe counts WM_LBUTTONDOWN).
     3  power: no display or system request from Busyholm. Checks `powercfg /requests` (needs an elevated
@@ -137,8 +137,8 @@ if ($Tests -match '1') {
 # ---- test 2: exit on input, and the input is not delivered beneath ------------------------------
 if ($Tests -match '2') {
   Add-Type -AssemblyName System.Windows.Forms
-  # One slow answer can be the machine, so every kind of input is tried several times: the best says how quick the app is,
-  # and none may leave the user waiting.
+  # One slow answer can be the machine, so every kind of input is tried several times: most of them have to be quick, and none
+  # may leave the user waiting.
   foreach ($case in 'move', 'key', 'click') {
     $took = @(); $by = @()
     foreach ($try in 1..$Tries) {
@@ -159,8 +159,8 @@ if ($Tests -match '2') {
       } finally { Stop-App $app }
     }
     $sorted = @($took | Where-Object { $_ -ne $null } | Sort-Object)
-    $ok = $sorted.Count -eq $Tries -and $sorted[0] -le 0.1 -and $sorted[-1] -le 1
-    Rec '2' "${case}: the scene closes within 100 ms, and never later than 1 s" $(if ($ok) { 'pass' } else { 'fail' }) @{ latency_s = $took; closed_by = $by }
+    $ok = $sorted.Count -eq $Tries -and $sorted[[int][Math]::Floor($Tries / 2)] -le 0.1 -and $sorted[-1] -le 1
+    Rec '2' "${case}: the scene closes within 100 ms most times, and never later than 1 s" $(if ($ok) { 'pass' } else { 'fail' }) @{ latency_s = $took; closed_by = $by }
   }
   # Underneath: a probe window must not see the click. The probe is shown and the cursor parked inside it
   # BEFORE the scene opens, so the guard's baseline is that spot and the click happens in place.

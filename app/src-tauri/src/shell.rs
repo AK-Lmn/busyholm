@@ -195,7 +195,8 @@ fn set_frame(w: &WebviewWindow, r: PRect, scale: f64) {
     }
 }
 
-/// Windows moves a window by itself when the scaling changes, sometimes only after we have placed it for the new scaling.
+/// Windows reports a new scaling to the window, and the window library then moves it once more, sometimes only after we have
+/// placed it for that scaling.
 fn moved_away(w: &WebviewWindow, r: PRect) -> bool {
     OS == Os::Windows
         && (w.outer_position().is_ok_and(|p| (p.x, p.y) != (r.x, r.y)) || w.outer_size().is_ok_and(|s| (s.width, s.height) != (r.w, r.h)))
@@ -1460,7 +1461,8 @@ pub fn run() {
                             continue;
                         }
                         let ms = monitors(&c.app);
-                        if sig(&ms) != c.strip.lock().unwrap().monitors_sig {
+                        // On Windows it also looks whether the strip still stands where we put it (`moved_away`).
+                        if OS == Os::Windows || sig(&ms) != c.strip.lock().unwrap().monitors_sig {
                             let c2 = c.clone();
                             let _ = c.app.run_on_main_thread(move || c2.relayout(false));
                         }
