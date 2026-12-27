@@ -3,7 +3,6 @@
 //! collector/DECISIONS.md with the reason.
 use std::sync::Arc;
 use collector::{Clock,Collector,FakeClock,CollectorOutput,contracts::{AgentEvent,Validate,common::{Confidence,Tool},agent_event::EventSource,pending_alerts::PendingAlerts},ledger::{Calendar,FixedCalendar,LocalCalendar}};
-use collector::contracts::ledger::LedgerDays;
 use serde_json::json;
 const BASE:u64=1791806400000;
 fn event(kind:&str,at:u64)->AgentEvent {
@@ -14,18 +13,6 @@ fn event(kind:&str,at:u64)->AgentEvent {
 fn with(mut e:AgentEvent,turn:Option<u128>,request:Option<u128>)->AgentEvent {e.turn_id=turn.map(|t|format!("{t:032x}"));e.request_id=request.map(|r|format!("{r:032x}"));e}
 fn state(c:&Collector)->String {serde_json::to_value(c.snapshot().agents[0].state).unwrap().as_str().unwrap().into()}
 fn turns(c:&Collector)->u32 {c.ledger().days.values().map(|d|d.get(&Tool::Claude).map_or(0,|c|c.turns)).sum()}
-
-// An unreadable log can leave no counted day behind. The empty import still has to be remembered,
-// or every start tries the same log again. Ledger v1 explicitly allows empty backfill days.
-#[test]
-fn an_empty_history_import_still_marks_the_import_done() {
-    let clock=Arc::new(FakeClock::new(BASE));let mut c=Collector::new(clock,1);
-    assert!(c.import_history(LedgerDays::new()));
-    let backfill=c.ledger().backfill.as_ref().expect("the empty import is still an import");
-    assert!(backfill.days.is_empty());
-    c.ledger().validate().unwrap();
-    assert!(!c.import_history(LedgerDays::new()),"empty or not, the import happens once");
-}
 
 // lead 9
 #[test]

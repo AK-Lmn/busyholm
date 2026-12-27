@@ -130,7 +130,7 @@ impl HistoryLink {
             }));
             match counted {
                 _ if stop.load(Ordering::Relaxed) => {}
-                Ok(Some((days, unread))) if days.is_empty() && unread == 0 => say(State::Nothing { unread }),
+                Ok(Some((days, unread))) if days.is_empty() => say(State::Nothing { unread }),
                 // Done is what the saved ledger says, not this thread.
                 Ok(Some((days, unread))) => {
                     me.change(|i| if Arc::ptr_eq(&i.stop, &stop) { i.unread = unread; });
@@ -223,31 +223,10 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_only_import_is_written_empty_so_it_is_not_retried() {
-        let (l, wait) = link();
-        let (sent, got) = mpsc::channel();
-        let sent = Mutex::new(sent);
-        l.attach(
-            Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| Some((LedgerDays::new(), 1u32))),
-            Arc::new(move |d| sent.lock().unwrap().send(d).is_ok()),
-        );
-        l.ledger(&ledger(false, None));
-        l.want(true);
-        assert!(got.recv_timeout(Duration::from_secs(5)).unwrap().is_empty());
-        let mut done = ledger(false, None);
-        done.backfill = Some(busyholm_contracts::ledger::Backfill { imported_at: 1791806400000, days: LedgerDays::new() });
-        l.ledger(&done);
-        wait(State::Done { unread: 1 });
-        l.want(false);
-        l.want(true);
-        assert!(got.recv_timeout(Duration::from_millis(100)).is_err(), "the empty import is not read again");
-        assert_eq!(l.state(), State::Done { unread: 1 });
-    }
-
-    #[test]
     fn no_turns_and_a_crash_end_it_until_the_user_asks_again() {
         for (reader, end) in [
             (Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| Some((LedgerDays::new(), 0u32))) as Reader, State::Nothing { unread: 0 }),
+            (Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| Some((LedgerDays::new(), 3u32))) as Reader, State::Nothing { unread: 3 }),
             (Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| -> Option<(LedgerDays, u32)> { panic!("invented") }) as Reader, State::Failed),
         ] {
             let (l, wait) = link();

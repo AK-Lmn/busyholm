@@ -558,10 +558,8 @@ impl Collector {
     /// again. False when nothing was taken.
     pub fn import_history(&mut self,mut days:LedgerDays)->bool {
         let today=self.ledger.day(self.clock.now_ms());let ledger=&mut self.ledger.value;
-        let given_empty=days.is_empty();
         let first=ledger.days.keys().next().filter(|d|**d<today).unwrap_or(&today).clone();
         days.retain(|day,_|*day<first);
-        if days.is_empty()&&!given_empty {return false;}
         // Noon in UTC says the local day in every time zone; the hour itself is nobody's business.
         // A clock can be behind a day that is already counted. Do not write the import into that past:
         // future counts would then have grown up without materials that suddenly appear behind them.
@@ -570,7 +568,7 @@ impl Collector {
         let after=last_known.parse::<jiff::civil::Date>().ok().and_then(|d|d.checked_add(1.day()).ok()).map(|d|d.to_string());
         let import_day=if today<last_known {after} else {Some(today)};
         let noon=import_day.and_then(|day|day.parse::<jiff::civil::Date>().ok().and_then(|d|d.at(12,0,0,0).to_zoned_datetime(jiff::tz::TimeZone::UTC).ok()).map(|z|z.timestamp().as_millisecond() as u64));
-        let (Some(imported_at),None)=(noon,&ledger.backfill) else {return false;};
+        let (Some(imported_at),None,false)=(noon,&ledger.backfill,days.is_empty()) else {return false;};
         let before=ledger.clone();ledger.backfill=Some(Backfill{imported_at,days});
         if ledger.validate().is_err() {*ledger=before;return false;}
         true
