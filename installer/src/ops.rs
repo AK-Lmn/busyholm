@@ -402,6 +402,12 @@ pub(crate) fn statusline_command(text: &str) -> Option<String> {
     serde_json::from_str::<Value>(text).ok()?.get("command")?.as_str().map(str::to_string)
 }
 
+/// The hash that a record keeps of the status line value.
+pub(crate) fn statusline_hash(src: &str, doc: &Doc) -> Option<String> {
+    let (_, member) = doc.root.last("statusLine")?;
+    Some(sha256_hex(canonical_json(&node_value(src, &member.value)?).as_bytes()))
+}
+
 /// Take our status line out. `replaced` is the exact text of the value it replaced, if any; `owned_sha` is the hash
 /// of the value we wrote. If the value is still exactly what we wrote, the old one goes back byte for byte. If
 /// someone edited it since (a changed `refreshInterval`, say), only the `command` goes back and their edit stays.
@@ -417,7 +423,7 @@ pub fn remove_statusline(src: &str, doc: &Doc, tag: &str, replaced: Option<&str>
         ch.root_remove.insert(idx);
         return ch;
     };
-    let unchanged = owned_sha.is_none() || current.as_ref().is_some_and(|v| Some(sha256_hex(canonical_json(v).as_bytes()).as_str()) == owned_sha);
+    let unchanged = owned_sha.is_none() || statusline_hash(src, doc).as_deref() == owned_sha;
     if !unchanged {
         let old_cmd = statusline_command(text);
         let cmd_member = member.value.as_obj().and_then(|o| o.last("command"));

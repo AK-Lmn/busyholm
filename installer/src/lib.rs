@@ -466,7 +466,7 @@ impl Installer {
             .collect()
     }
 
-    /// Disconnect takes out only a line with exactly this text: if it ever changes, the older text has to stay known.
+    /// Disconnect takes out only a line with this text or with the hash in its record (`plan_config_remove`).
     fn statusline_command(&self, shell: Shell, tag: &str, replaced: Option<(&str, &str)>) -> String {
         if shell == Shell::PowerShell {
             // PowerShell ends such a word at any of its single quotes, also the curly ones. Doubled, each is itself.
@@ -1086,13 +1086,17 @@ impl Installer {
                         None => None,
                     };
                     // A line from a restored file can hold another line of the user, and an edited one their own text.
+                    // A record with a replaced line was made when we wrote ours: its hash is enough, also when the data
+                    // folder has moved since. One without may have been made from a line that was there already.
                     let prev = replaced.as_deref().and_then(ops::statusline_command);
                     // On Windows it may have been written for the other shell: Git came or went since.
                     let ours = [self.shell, Shell::GitBash, Shell::PowerShell].map(|shell| self.statusline_command(shell, tag, sha.as_deref().zip(prev.as_deref())));
                     let now = doc.root.last("statusLine").and_then(|(_, m)| ops::statusline_command(&text[m.value.start()..m.value.end()]));
-                    if !now.is_some_and(|now| ours.contains(&now)) {
+                    let known = now.is_some_and(|now| ours.contains(&now));
+                    if !known && !(sha.is_some() && ops::statusline_hash(&text, &doc) == owned.map(|o| o.sha256.clone())) {
                         kept.push(e.id.clone());
-                        kept_notes.push("the status line there is not the one Busyholm recorded and may hold text of your own, so it was left in place; change or remove it in that file, then disconnect again".to_string());
+                        let saved = sha.as_deref().map(|s| format!(" What you had there when you connected is saved until then in {}.", self.layout.backup_path(s).display()));
+                        kept_notes.push(format!("the status line there is not the one Busyholm recorded, so it was left in place. Your own command may be inside it: put only your own command there, or remove the status line if nothing in it is yours, then disconnect again.{}", saved.unwrap_or_default()));
                         continue;
                     }
                     status_sel = true;

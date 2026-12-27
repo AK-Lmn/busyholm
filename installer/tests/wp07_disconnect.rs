@@ -371,7 +371,17 @@ fn a_status_line_that_is_not_the_recorded_one_is_left_in_place() {
         assert_eq!(sb.read_settings(), now, "{name}: Delete everything");
         let plan = sb.disconnect(&[Component::ClaudeStatusline]);
         assert_eq!(sb.read_settings(), now, "{name}");
-        assert!(plan.notes.iter().any(|n| n.contains("left in place")), "{name}: {:?}", plan.notes);
+        let note = plan.notes.iter().find(|n| n.contains("left in place") && n.contains("only your own command")).unwrap_or_else(|| panic!("{name}: {:?}", plan.notes));
+        // It names the copy of the line the user had when they connected, which is still there.
+        let m = sb.manifest();
+        let owned = m.entries.iter().find(|e| e.target == InstallTarget::ClaudeStatusline).unwrap().owned.clone().unwrap();
+        let copy = owned[0].replaced_sha256.as_ref().map(|s| sb.layout.backups_dir().join(format!("{s}.bak")));
+        assert_eq!(copy.is_some(), second != none, "{name}");
+        assert_eq!(note.contains("is saved until then in"), copy.is_some(), "{name}: {note}");
+        if let Some(copy) = copy {
+            assert!(note.contains(copy.to_str().unwrap()), "{name}: {note}");
+            assert_eq!(parse(&std::fs::read(copy).unwrap()), parse(second.as_bytes())["statusLine"], "{name}");
+        }
 
         // The rest still goes, and the entry stays until the user has settled the line.
         let plan = sb.disconnect(&[]);
@@ -384,6 +394,33 @@ fn a_status_line_that_is_not_the_recorded_one_is_left_in_place() {
         assert_eq!(sb.read_settings(), own("echo settled").as_bytes(), "{name}");
         assert!(sb.manifest().entries.is_empty(), "{name}");
     }
+}
+
+/// `BUSYHOLM_DATA_DIR` can name a folder that was moved, with the record and the saved line in it. Our line in the settings
+/// still names the old folder.
+#[test]
+fn a_moved_data_folder_still_gives_the_users_status_line_back() {
+    let original = fixture("ok-statusline-with-refresh");
+    let mut sb = sandbox();
+    sb.write_settings(&original);
+    sb.install(&[Component::ClaudeStatusline]);
+    let moved = sb.tmp.path().join("moved");
+    std::fs::rename(&sb.layout.data_dir, &moved).unwrap();
+    sb.layout.data_dir = moved;
+    let ours = sb.read_settings();
+
+    // Text of the user behind it is still theirs.
+    let mut typed = parse(&ours);
+    typed["statusLine"]["command"] = (typed["statusLine"]["command"].as_str().unwrap().to_string() + "; echo typed").into();
+    let typed = typed.to_string().into_bytes();
+    sb.write_settings(&typed);
+    sb.disconnect(&[]);
+    assert_eq!(sb.read_settings(), typed);
+
+    sb.write_settings(&ours);
+    sb.disconnect(&[]);
+    assert_eq!(sb.read_settings(), original);
+    assert!(sb.manifest().entries.is_empty());
 }
 
 #[test]
