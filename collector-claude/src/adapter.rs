@@ -35,6 +35,11 @@ pub const ACTIVE_MS: u64 = 30 * 60 * 1000;
 /// Inactive tails retain offsets and parser state in this bounded FIFO. Older entries
 /// reattach through the usual 64 KiB backfill rather than retaining every past session.
 pub const MAX_RESUME_TAILS: usize = 128;
+/// Of the transcripts that have not changed for `ACTIVE_MS`, one discovery pass looks at this many and the next pass goes
+/// on from there: somebody who has used Claude Code for months has thousands, and asking for the time of each every
+/// `DISCOVERY_MS` was most of what an idle Busyholm cost. New files, files followed before and files of a registered
+/// session are looked at in every pass.
+pub const OLD_PER_PASS: usize = 256;
 const REGISTRY_MAX_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone)]
@@ -130,6 +135,9 @@ pub struct ClaudeCore {
     // Wall time for the event and monotonic time for the grace period.
     left_busy: HashMap<InstanceId, (u64, u64)>,
     last_discovery_mono: Option<u64>,
+    /// Transcripts found unchanged for `ACTIVE_MS`, and where among them the next pass goes on.
+    old: HashSet<PathBuf>,
+    old_from: usize,
     procs: Option<Vec<ProcInfo>>,
 }
 
@@ -149,6 +157,8 @@ impl ClaudeCore {
             resume: VecDeque::new(),
             left_busy: HashMap::new(),
             last_discovery_mono: None,
+            old: HashSet::new(),
+            old_from: 0,
             procs: None,
         }
     }
@@ -284,13 +294,27 @@ impl ClaudeCore {
         entries
     }
 
-    fn discover(&mut self, now_ms: u64) {
-        let found = transcripts(&self.fsx, &self.cfg.root);
-        let mut present = HashSet::new();
+    fn discover(&mut self, now_ms: u64, registered: &[RegistryEntry]) {
+        let mut found = transcripts(&self.fsx, &self.cfg.root);
+        let mut present: HashSet<PathBuf> = found.iter().map(|(path, _)| path.clone()).collect();
+        let resumable: HashSet<&PathBuf> = self.resume.iter().map(|(path, _)| path).collect();
+        let turn = self.old_from..self.old_from + OLD_PER_PASS;
+        let mut old = 0;
+        found.retain(|(path, _)| {
+            let at_once = !self.old.contains(path) || resumable.contains(path)
+                || registered.iter().any(|e| path.file_stem().is_some_and(|stem| stem == e.session_id.as_str()));
+            old += usize::from(!at_once);
+            at_once || turn.contains(&(old - 1))
+        });
+        self.old_from = if turn.end < old { turn.end } else { 0 };
+        self.old.retain(|path| present.contains(path));
         for (path, role) in found {
-            let Ok(meta) = self.fsx.metadata(&path) else { continue };
-            present.insert(path.clone());
+            let Ok(meta) = self.fsx.metadata(&path) else {
+                present.remove(&path);
+                continue;
+            };
             if now_ms.saturating_sub(meta.mtime_ms) > ACTIVE_MS {
+                self.old.insert(path.clone());
                 if let Some(entry) = self.tails.remove(&path) {
                     self.resume.push_back((path, entry));
                     if self.resume.len() > MAX_RESUME_TAILS {
@@ -299,6 +323,7 @@ impl ClaudeCore {
                 }
                 continue;
             }
+            self.old.remove(&path);
             if !self.tails.contains_key(&path) {
                 let saved = self.resume.iter().position(|(p, _)| p == &path)
                     .and_then(|i| self.resume.remove(i)).map(|(_, entry)| entry);
@@ -368,7 +393,7 @@ impl ClaudeCore {
 
         // 3. Transcripts.
         if rebuild || self.last_discovery_mono.is_none_or(|t| mono_ms.saturating_sub(t) >= DISCOVERY_MS) {
-            self.discover(now_ms);
+            self.discover(now_ms, &entries);
             self.last_discovery_mono = Some(mono_ms);
         }
         let mut events: Vec<PendingEvent> = Vec::new();

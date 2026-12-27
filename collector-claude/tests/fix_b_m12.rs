@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
 use busyholm_contracts::agent_event::EventKind;
-use collector_claude::adapter::{ClaudeConfig, ClaudeCore, ACTIVE_MS, DISCOVERY_MS};
+use collector_claude::adapter::{ClaudeConfig, ClaudeCore, ACTIVE_MS, DISCOVERY_MS, OLD_PER_PASS};
 use collector_claude::fsx::Fsx;
 use serde_json::json;
 
@@ -98,4 +98,47 @@ fn m12_a_replacement_while_inactive_resets_the_retained_offset() {
     core.poll(stale + DISCOVERY_MS, &test_id);
     assert_eq!(core.stats.tail_resets, 1);
     assert_eq!(core.stats.bad_lines, 2);
+}
+
+#[test]
+fn a_long_history_is_looked_at_in_turns_and_a_session_that_goes_on_is_still_found() {
+    let scratch = Scratch::new("old-in-turns");
+    let paths: Vec<_> = (0..3 * OLD_PER_PASS).map(|n| {
+        let path = scratch.join(&format!("projects/synthetic/old-{n:04}.jsonl"));
+        std::fs::write(&path, b"not-json\n").unwrap();
+        modified(&path, NOW - 2 * ACTIVE_MS);
+        path
+    }).collect();
+    std::fs::create_dir_all(scratch.join("sessions")).unwrap();
+    let (fsx, spy) = Fsx::with_spy();
+    let mut core = ClaudeCore::new(ClaudeConfig { root: scratch.path().into() }, fsx);
+    let mut at = NOW;
+    core.poll(at, &test_id);
+    let mut pass = |core: &mut ClaudeCore| {
+        at += DISCOVERY_MS;
+        let before = spy.paths().len();
+        core.poll(at, &test_id);
+        spy.paths()[before..].iter().filter(|p| paths.contains(p)).count()
+    };
+    assert_eq!([pass(&mut core), pass(&mut core), pass(&mut core)], [OLD_PER_PASS; 3], "one pass looks at a bounded number of old files");
+    assert_eq!(core.stats.bad_lines, 0);
+
+    // Nothing names this session: it is found when its turn comes.
+    append(&paths[2 * OLD_PER_PASS + 7], b"not-json\n", NOW + DISCOVERY_MS);
+    pass(&mut core);
+    pass(&mut core);
+    assert_eq!(core.stats.bad_lines, 0);
+    pass(&mut core);
+    assert_eq!(core.stats.bad_lines, 2, "found within one round");
+
+    // A registered session and a new file do not wait for a turn.
+    append(&paths[3 * OLD_PER_PASS - 1], b"not-json\n", NOW + DISCOVERY_MS);
+    std::fs::write(scratch.join("sessions/4242.json"), json!({"pid": 4242, "sessionId": format!("old-{:04}", 3 * OLD_PER_PASS - 1), "status": "idle"}).to_string()).unwrap();
+    pass(&mut core);
+    assert_eq!(core.stats.bad_lines, 4, "a registered session is looked at in every pass");
+    let new = scratch.join("projects/synthetic/new.jsonl");
+    std::fs::write(&new, b"not-json\n").unwrap();
+    modified(&new, NOW);
+    pass(&mut core);
+    assert_eq!(core.stats.bad_lines, 5, "a new file is looked at in the next pass");
 }
