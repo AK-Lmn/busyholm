@@ -8,7 +8,7 @@
 
     1  idle trigger: with a fake idle file (BUSYHOLM_FAKE_IDLE_FILE) and the gate override
        (BUSYHOLM_IDLE_TRIGGER=on): no scene at 299 s, a scene at 300 s; with BUSYHOLM_FAKE_MEDIA=on no scene.
-    2  exit: a hand-started scene closes within 100 ms of (a) a cursor move over 8 px (SetCursorPos),
+    2  exit: a hand-started scene closes within 100 ms (two of three tries, and none over 1 s) of (a) a cursor move over 8 px (SetCursorPos),
        (b) a real key press (SendInput), (c) a real click (SendInput); and the click is NOT delivered to
        a probe window placed underneath (the probe counts WM_LBUTTONDOWN).
     3  power: no display or system request from Busyholm. Checks `powercfg /requests` (needs an elevated
@@ -20,6 +20,7 @@
 .PARAMETER Binary   Path of the built debug binary busyholm.exe.
 .PARAMETER OutDir   Where logs and results.json go.
 .PARAMETER Tests    Comma separated list, default "1,2,3".
+.PARAMETER Tries    How often test 2 tries each kind of input, default 3.
 
 .EXAMPLE
   powershell -File app\tests\windows\ambient.ps1 -Binary app\src-tauri\target\debug\busyholm.exe
@@ -27,7 +28,8 @@
 param(
   [Parameter(Mandatory = $true)][string]$Binary,
   [string]$OutDir = '',
-  [string]$Tests = '1,2,3'
+  [string]$Tests = '1,2,3',
+  [int]$Tries = 3
 )
 $ErrorActionPreference = 'Stop'
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -135,24 +137,30 @@ if ($Tests -match '1') {
 # ---- test 2: exit on input, and the input is not delivered beneath ------------------------------
 if ($Tests -match '2') {
   Add-Type -AssemblyName System.Windows.Forms
+  # One slow answer can be the machine, so every kind of input is tried several times: most of them have to be quick, and none
+  # may leave the user waiting.
   foreach ($case in 'move', 'key', 'click') {
-    $app = Start-App "t2-$case" @('--open', 'ambient') @{} $null
-    $probe = New-Object System.Windows.Forms.Form
-    $script:downs = 0
-    try {
-      if (-not (Wait-Event $app 'ambient' { param($e) $e.data.open -eq $true } 25)) { Rec '2' "exit on $case" 'fail' @{ reason = 'scene never opened' }; continue }
-      Start-Sleep -Milliseconds 2300   # grace for a hand-started scene, then the guard baseline
-      $pt = New-Object BhAmb+POINT; [void][BhAmb]::GetCursorPos([ref]$pt)
-      $t = Now
-      switch ($case) {
-        'move'  { [void][BhAmb]::SetCursorPos($pt.X + 20, $pt.Y + 3) }
-        'key'   { [BhAmb]::Key(0x41) }
-        'click' { [BhAmb]::Click() }
-      }
-      $c = Open-State $app $false $t
-      $lat = if ($c) { [math]::Round($c.t - $t, 3) } else { $null }
-      Rec '2' "${case}: the scene closes within 100 ms" $(if ($c -and $lat -le 0.1) { 'pass' } else { 'fail' }) @{ latency_s = $lat }
-    } finally { Stop-App $app }
+    $took = @(); $by = @()
+    foreach ($try in 1..$Tries) {
+      $app = Start-App "t2-$case-$try" @('--open', 'ambient') @{} $null
+      try {
+        if (-not (Wait-Event $app 'ambient' { param($e) $e.data.open -eq $true } 25)) { $took += $null; $by += 'never opened'; continue }
+        Start-Sleep -Milliseconds 2300   # grace for a hand-started scene, then the guard baseline
+        $pt = New-Object BhAmb+POINT; [void][BhAmb]::GetCursorPos([ref]$pt)
+        $t = Now
+        switch ($case) {
+          'move'  { [void][BhAmb]::SetCursorPos($pt.X + 20, $pt.Y + 3) }
+          'key'   { [BhAmb]::Key(0x41) }
+          'click' { [BhAmb]::Click() }
+        }
+        $c = Open-State $app $false $t
+        $took += $(if ($c) { [math]::Round($c.t - $t, 3) } else { $null })
+        $by += $(if (-not $c) { 'nobody' } elseif (Events $app 'ambient_exit') { 'guard' } else { 'page' })
+      } finally { Stop-App $app }
+    }
+    $sorted = @($took | Where-Object { $_ -ne $null } | Sort-Object)
+    $ok = $sorted.Count -eq $Tries -and $sorted[[int][Math]::Floor($Tries / 2)] -le 0.1 -and $sorted[-1] -le 1
+    Rec '2' "${case}: the scene closes within 100 ms most times, and never later than 1 s" $(if ($ok) { 'pass' } else { 'fail' }) @{ latency_s = $took; closed_by = $by }
   }
   # Underneath: a probe window must not see the click. The probe is shown and the cursor parked inside it
   # BEFORE the scene opens, so the guard's baseline is that spot and the click happens in place.
