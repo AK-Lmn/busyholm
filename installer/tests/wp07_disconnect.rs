@@ -396,31 +396,81 @@ fn a_status_line_that_is_not_the_recorded_one_is_left_in_place() {
     }
 }
 
+/// The same for a hook: words that the user added to its command are theirs. "Delete everything" took them out without a word.
+#[test]
+fn a_hook_with_words_of_the_user_is_left_in_place() {
+    type Edit = fn(&mut Value);
+    let args: Edit = |h| h["args"].as_array_mut().unwrap().push("--mine".into());
+    let wrapped: Edit = |h| {
+        let shim = std::mem::replace(&mut h["command"], "/users/own/wrap.sh".into());
+        h["args"].as_array_mut().unwrap().insert(0, shim);
+    };
+    let typed: Edit = |h| h["command"] = (h["command"].as_str().unwrap().to_string() + "; echo typed").into();
+    for (name, part, edit) in [("an argument", Component::ClaudeHooks, args), ("a wrapper", Component::ClaudeHooks, wrapped), ("text behind", Component::CodexHooks, typed)] {
+        for original in [None, Some(r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo other"}]}]}}"#)] {
+            let sb = sandbox();
+            let path = sb.layout.path_of(part);
+            if let Some(text) = original {
+                std::fs::write(&path, text).unwrap();
+            }
+            sb.install(&[part]);
+            let tag = tag_of(&sb);
+            let mut v = parse(&std::fs::read(&path).unwrap());
+            let ours = v["hooks"]["Stop"].as_array().unwrap().len() - 1;
+            edit(&mut v["hooks"]["Stop"][ours]["hooks"][0]);
+            // A changed timeout is no word of theirs: this hook goes, as before.
+            v["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] = 9.into();
+            let edited = v["hooks"]["Stop"].clone();
+            std::fs::write(&path, v.to_string()).unwrap();
+
+            let refused = sb.installer().delete_everything().unwrap_err().to_string();
+            assert!(refused.contains("hooks for Stop was changed") && refused.contains("only your own command"), "{name}: {refused}");
+            assert_eq!(parse(&std::fs::read(&path).unwrap()), v, "{name}: Delete everything");
+
+            let plan = sb.disconnect(&[]);
+            assert!(plan.notes.iter().any(|n| n.contains("hooks for Stop was changed")), "{name}: {:?}", plan.notes);
+            assert!(plan.notes.iter().any(|n| n.contains("will remove") && n.contains("SessionStart") && !n.contains("Stop")), "{name}: {:?}", plan.notes);
+            assert_eq!(parse(&std::fs::read(&path).unwrap()), json!({ "hooks": { "Stop": edited } }), "{name}: only the changed one stays");
+            assert!(sb.layout.shim_path().exists(), "{name}: it still needs the helper");
+            // Again: nothing new to take, and the reason once more.
+            assert!(sb.disconnect(&[]).notes.iter().any(|n| n.contains("Stop")), "{name}");
+
+            v["hooks"] = json!({ "Stop": edited });
+            v["hooks"]["Stop"][ours]["hooks"][0] = json!({ "type": "command", "command": "echo typed" });
+            std::fs::write(&path, v.to_string()).unwrap();
+            assert_eq!(count_ours(&v, &tag), 0);
+            sb.installer().delete_everything().unwrap();
+            assert_eq!(parse(&std::fs::read(&path).unwrap()), v, "{name}");
+        }
+    }
+}
+
 /// `BUSYHOLM_DATA_DIR` can name a folder that was moved, with the record and the saved line in it. Our line in the settings
 /// still names the old folder.
 #[test]
-fn a_moved_data_folder_still_gives_the_users_status_line_back() {
+fn a_moved_data_folder_does_not_stop_a_disconnect() {
     let original = fixture("ok-statusline-with-refresh");
-    let mut sb = sandbox();
-    sb.write_settings(&original);
-    sb.install(&[Component::ClaudeStatusline]);
-    let moved = sb.tmp.path().join("moved");
-    std::fs::rename(&sb.layout.data_dir, &moved).unwrap();
-    sb.layout.data_dir = moved;
-    let ours = sb.read_settings();
-
-    // Text of the user behind it is still theirs.
-    let mut typed = parse(&ours);
-    typed["statusLine"]["command"] = (typed["statusLine"]["command"].as_str().unwrap().to_string() + "; echo typed").into();
-    let typed = typed.to_string().into_bytes();
-    sb.write_settings(&typed);
-    sb.disconnect(&[]);
-    assert_eq!(sb.read_settings(), typed);
-
-    sb.write_settings(&ours);
-    sb.disconnect(&[]);
-    assert_eq!(sb.read_settings(), original);
-    assert!(sb.manifest().entries.is_empty());
+    for typed in [true, false] {
+        let mut sb = sandbox();
+        sb.write_settings(&original);
+        sb.install(&[Component::ClaudeHooks, Component::ClaudeStatusline]);
+        let moved = sb.tmp.path().join("moved");
+        std::fs::rename(&sb.layout.data_dir, &moved).unwrap();
+        sb.layout.data_dir = moved;
+        if !typed {
+            sb.disconnect(&[]);
+            assert_eq!(sb.read_settings(), original);
+            assert!(sb.manifest().entries.is_empty());
+            continue;
+        }
+        // Text of the user behind it is still theirs.
+        let mut v = parse(&sb.read_settings());
+        v["statusLine"]["command"] = (v["statusLine"]["command"].as_str().unwrap().to_string() + "; echo typed").into();
+        sb.write_settings(v.to_string().as_bytes());
+        sb.disconnect(&[]);
+        let after = parse(&sb.read_settings());
+        assert_eq!((after.get("hooks"), &after["statusLine"]), (None, &v["statusLine"]));
+    }
 }
 
 #[test]

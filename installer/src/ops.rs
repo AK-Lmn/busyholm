@@ -38,6 +38,8 @@ pub struct Changes {
     pub unchanged: usize,
     /// How many of our entries a removal pass found.
     pub removed: usize,
+    /// Events whose hook of ours a removal left in place, because it holds more than our own words.
+    pub left_events: Vec<String>,
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -61,6 +63,14 @@ pub fn value_is_ours(v: &Value, tag: &str) -> bool {
         }
     }
     false
+}
+
+/// Does a hook of ours run exactly what we wrote? `written` is one of the groups we write now, `owned` what the record says
+/// (it still fits when the data folder has moved). Its other fields, a timeout say, only describe our own call.
+pub(crate) fn has_only_our_words(handler: &Value, written: &J, owned: &[crate::OwnedEntry]) -> bool {
+    let ours = &written.to_value()["hooks"][0];
+    let hash = || sha256_hex(canonical_json(&serde_json::json!({ "hooks": [handler] })).as_bytes());
+    ["command", "args"].iter().all(|k| handler.get(k) == ours.get(k)) || owned.iter().any(|o| o.sha256 == hash())
 }
 
 fn node_value(src: &str, n: &Node) -> Option<Value> {
@@ -275,9 +285,9 @@ pub(crate) fn edited_hook_events<'a>(src: &str, doc: &Doc, tag: &str, owned: &'a
     }).collect()
 }
 
-/// Remove every handler that carries `tag`, and the matcher groups, event arrays and `hooks` object that
+/// Remove every handler that carries `tag` and that `take` agrees to, and the matcher groups, event arrays and `hooks` object that
 /// this leaves empty AND that the install created.
-pub fn remove_hooks(src: &str, doc: &Doc, tag: &str, before: &Before) -> Changes {
+pub fn remove_hooks(src: &str, doc: &Doc, tag: &str, before: &Before, take: &dyn Fn(&Value) -> bool) -> Changes {
     let mut ch = Changes::default();
     let Some((hooks_idx, hooks_member)) = doc.root.last("hooks") else { return ch };
     let Some(hooks) = hooks_member.value.as_obj() else { return ch };
@@ -291,7 +301,12 @@ pub fn remove_hooks(src: &str, doc: &Doc, tag: &str, before: &Before) -> Changes
         let mut removed_here = 0;
         for (gi, g) in arr.items.iter().enumerate() {
             let Some(handlers) = group_handlers(g) else { continue };
-            let ours: BTreeSet<usize> = handlers.items.iter().enumerate().filter(|(_, h)| handler_is_ours(src, h, tag)).map(|(i, _)| i).collect();
+            let tagged = handlers.items.iter().enumerate().filter_map(|(i, h)| Some((i, node_value(src, h).filter(|v| value_is_ours(v, tag))?)));
+            let (ours, left): (Vec<_>, Vec<_>) = tagged.partition(|(_, v)| take(v));
+            if !left.is_empty() && !ch.left_events.contains(&m.key) {
+                ch.left_events.push(m.key.clone());
+            }
+            let ours: BTreeSet<usize> = ours.into_iter().map(|(i, _)| i).collect();
             if ours.is_empty() {
                 continue;
             }

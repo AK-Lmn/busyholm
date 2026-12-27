@@ -723,7 +723,7 @@ impl Installer {
             let mut remove = BTreeSet::new();
             for (spec, changes, replaced) in parts {
                 let c = match spec {
-                    Spec::Hooks { .. } => ops::remove_hooks(text, doc, tag, &before),
+                    Spec::Hooks { .. } => ops::remove_hooks(text, doc, tag, &before, &|_| true),
                     Spec::Status { .. } if installed && changes.unchanged == 0 => {
                         ops::remove_statusline(text, doc, tag, replaced.as_deref(), None)
                     }
@@ -956,6 +956,12 @@ impl Installer {
         };
         let _ = (&before_text, &before_doc);
 
+        // Only what we wrote is ours to take: a hook of ours can hold a command of the user as well.
+        let hooks_of = entries.iter().find(|e| matches!(e.target, InstallTarget::ClaudeHooks | InstallTarget::CodexHooks));
+        let written = if hooks_of.is_some_and(|e| e.target == InstallTarget::CodexHooks) { self.codex_groups(tag) } else { self.claude_groups(tag) };
+        let recorded = hooks_of.and_then(|e| e.owned.as_deref()).unwrap_or_default();
+        let take = |handler: &Value| ops::has_only_our_words(handler, &written[0].1, recorded);
+
         let mut all = Changes::default();
         let (mut hooks_sel, mut status_sel) = (false, false);
         let mut kept: Vec<String> = Vec::new();
@@ -964,12 +970,17 @@ impl Installer {
             match e.target {
                 InstallTarget::ClaudeHooks | InstallTarget::CodexHooks => {
                     hooks_sel = true;
-                    let edited = ops::edited_hook_events(&text, &doc, tag, e.owned.as_deref().unwrap_or_default());
+                    let c = ops::remove_hooks(&text, &doc, tag, &before, &take);
+                    let mut edited = ops::edited_hook_events(&text, &doc, tag, e.owned.as_deref().unwrap_or_default());
+                    edited.retain(|ev| !c.left_events.iter().any(|left| left == ev));
                     if !edited.is_empty() {
                         // Disconnect all displays the plan notes without the individual file diffs.
                         notes.push(format!("Disconnect will remove the edited Busyholm hooks for {} in {}.", edited.join(", "), path.display()));
                     }
-                    let c = ops::remove_hooks(&text, &doc, tag, &before);
+                    if !c.left_events.is_empty() {
+                        kept.push(e.id.clone());
+                        kept_notes.push(format!("the command of the Busyholm hooks for {} was changed, so they were left in place. Your own command may be inside: put only your own command there, or remove the hook if nothing in it is yours, then disconnect again.", c.left_events.join(", ")));
+                    }
                     all.removed += c.removed;
                     all.edits.extend(c.edits);
                     all.root_remove.extend(c.root_remove);
@@ -1047,7 +1058,7 @@ impl Installer {
         }
 
         // check: only the selected parts changed, and everything else is as the file has it now
-        verify_removal(path, &text, &new_text, tag, hooks_sel, status_sel)?;
+        verify_removal(path, &text, &new_text, tag, hooks_sel, status_sel, &take)?;
 
         let new_bytes = new_text.into_bytes();
         let allowed: Vec<(usize, usize)> = {
@@ -1552,7 +1563,7 @@ impl Input {
 
 /// After a removal: other top-level keys unchanged, none of our entries left, and every event array equals
 /// the old one minus our handlers.
-fn verify_removal(path: &Path, old_text: &str, new_text: &str, tag: &str, hooks_sel: bool, status_sel: bool) -> Result<(), InstallError> {
+fn verify_removal(path: &Path, old_text: &str, new_text: &str, tag: &str, hooks_sel: bool, status_sel: bool, take: &dyn Fn(&Value) -> bool) -> Result<(), InstallError> {
     let fail = |d: &str| InstallError::Verify { path: path.to_path_buf(), detail: d.to_string() };
     let (Some(old), Some(new)) = (parse_value(old_text), parse_value(new_text)) else { return Err(fail("a document could not be read back")) };
     if !matches!(span::parse(new_text), Ok(Parsed::Doc(_)) | Ok(Parsed::Empty { .. })) {
@@ -1593,7 +1604,7 @@ fn verify_removal(path: &Path, old_text: &str, new_text: &str, tag: &str, hooks_
             for g in groups {
                 match g.get("hooks").and_then(Value::as_array) {
                     Some(hs) => {
-                        let kept: Vec<Value> = hs.iter().filter(|h| !ops::value_is_ours(h, tag)).cloned().collect();
+                        let kept: Vec<Value> = hs.iter().filter(|h| !(ops::value_is_ours(h, tag) && take(h))).cloned().collect();
                         if kept.len() == hs.len() {
                             expected.push(g.clone());
                         } else if !kept.is_empty() {
