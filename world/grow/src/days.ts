@@ -7,7 +7,10 @@
 // (2026-02-30 becomes day number of 2026-03-02); grow() merges counts that land on the same day number,
 // so nothing is dropped.
 
-const DAY_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/;
+// The contract shape of a day (contracts/CHANGES.md, convention 9): month 01 to 12, day 01 to 31,
+// the same pattern both validators enforce. An impossible date inside that shape (2026-02-30)
+// still passes and is normalised by the count below.
+const DAY_RE = /^([0-9]{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/;
 
 /** Day number (days since 1970-01-01) of a YYYY-MM-DD string. Throws on a malformed string. */
 export function dayNumber(day: string): number {
