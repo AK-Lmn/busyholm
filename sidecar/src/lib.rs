@@ -11,6 +11,8 @@ use collector_claude::adapter::{ClaudeAdapter, ClaudeConfig};
 use collector_claude::fsx::Fsx;
 use collector_codex::CodexAdapter;
 use collector_wp06::{procscan::classify, ProcessSource};
+pub mod history;
+
 use std::{io, path::{Path, PathBuf}, sync::Arc, time::SystemTime};
 
 /// A process start time (ms since the epoch) the way `ps -o lstart` prints it in local time, which is what Claude

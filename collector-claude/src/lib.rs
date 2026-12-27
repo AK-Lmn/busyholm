@@ -12,6 +12,7 @@ pub mod adapter;
 pub mod dedup;
 pub mod env;
 pub mod fsx;
+pub mod history;
 pub mod hooks;
 pub mod pending;
 pub mod process;

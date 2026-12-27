@@ -122,6 +122,9 @@ function render() {
 
   if (progress !== undefined) {
     fill($("holm"), holmBlock(progress));
+    const past = M.historyCounts(worldInputs && worldInputs.ledger);
+    $("stone").hidden = !past;
+    if (past) fill($("stone"), h("strong", { text: "Founders' Stone" }), h("span", { text: M.historyText(past) }));
     $("holm-aside").textContent = progress ? progress.tier + (progress.total ? ", " + progress.done + " of " + progress.total + " built" : "") : "";
   }
   $("holm-section").hidden = progress === undefined;
