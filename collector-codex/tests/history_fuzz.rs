@@ -1,4 +1,4 @@
-//! Round-5 fuzz for the Codex history line reader (`collector_codex::history`).
+//! Random tests for the Codex history line reader (`collector_codex::history`).
 //! Invented data only, seeded (BH_FUZZ_SEED, BH_FUZZ_ITERS).
 //!
 //! - Never panics on garbage or structured random lines.

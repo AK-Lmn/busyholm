@@ -1,4 +1,4 @@
-// Round-5 property and fuzz tests for the progression engine's calendar and fold.
+// Random tests for the progression engine's calendar and fold.
 // Invented data only, seeded (BH_FUZZ_SEED, BH_FUZZ_ITERS; defaults keep CI quick).
 //
 // - dayNumber agrees with an independent reference (Date.UTC) on random valid dates,

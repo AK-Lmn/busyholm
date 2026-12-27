@@ -1,4 +1,4 @@
-//! Round-5 fuzz for the timestamp parsers and the history line reader of the Claude
+//! Random tests for the timestamp parsers and the history line reader of the Claude
 //! collector. Invented data only, seeded (BH_FUZZ_SEED, BH_FUZZ_ITERS).
 //!
 //! - `parse_iso_ms` must agree with an independent strict reference on every input the
