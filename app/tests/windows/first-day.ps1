@@ -85,6 +85,7 @@ Write-Text (Join-Path $day ('rollout-' + $then.ToString('yyyy-MM-ddTHH-mm-ss') +
 [IO.File]::SetLastWriteTimeUtc((Get-ChildItem $day)[0].FullName, $then); [IO.File]::SetLastWriteTimeUtc("$Claude\projects\p\old.jsonl", $then)
 $env:USERPROFILE = $Home2; $env:APPDATA = $Roaming; $env:HOME = $null; $env:CLAUDE_CONFIG_DIR = $null; $env:CODEX_HOME = $null
 $env:BUSYHOLM_TEST_LOG = $Log
+[Console]::InputEncoding = New-Object Text.UTF8Encoding $false   # else what goes into a hook begins with a byte order mark
 
 # ---- helpers ------------------------------------------------------------------------------------
 $Results = New-Object System.Collections.ArrayList
@@ -194,7 +195,10 @@ function Tray-Menu([string]$item) {
 }
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 function Login-Entry { return (Get-ItemProperty $RunKey -ErrorAction SilentlyContinue).Busyholm }
-function Turns { try { $n = 0; foreach ($d in (Json "$Data\ledger.json").days.PSObject.Properties) { $n += [int]$d.Value.claude.turns + [int]$d.Value.codex.turns }; return $n } catch { return -1 } }
+# Counted by itself, and imported.
+function Turns {
+  try { $l = Json "$Data\ledger.json"; $n = 0; foreach ($d in @($l.days.PSObject.Properties) + @($l.backfill.days.PSObject.Properties)) { if ($d) { $n += [int]$d.Value.claude.turns + [int]$d.Value.codex.turns } }; return $n } catch { return -1 }
+}
 
 # ---- the day ------------------------------------------------------------------------------------
 $Steps = [ordered]@{
