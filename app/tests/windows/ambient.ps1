@@ -3,10 +3,6 @@
   WP-12 acceptance tests on Windows (SPEC 9.1 WP-12 tests 1 to 3; test 4, CPU, is a manual measurement noted below).
 
 .DESCRIPTION
-  *** WRITTEN ON macOS. THIS SCRIPT HAS NOT BEEN RUN ON WINDOWS YET. ***
-  Expect to fix small things (quoting, timing, a P/Invoke signature) the first time it runs. The first
-  red run may be the script's fault and not the app's.
-
   Runs the real DEBUG binary (the test hooks are compiled out of release builds) on the real desktop of an
   interactive session and reads the app's own test log (--test-log, JSON lines).
 

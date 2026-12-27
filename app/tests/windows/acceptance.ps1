@@ -3,25 +3,22 @@
   WP-02 acceptance tests on Windows (SPEC 9.1 WP-02 tests 1 to 5, plus a few extras).
 
 .DESCRIPTION
-  *** WRITTEN ON macOS. THIS SCRIPT HAS NOT BEEN RUN ON WINDOWS YET. ***
-  It was only read through, never executed, so expect to fix small things (quoting, timing,
-  a P/Invoke signature) the first time it runs on a real Windows desktop. Every failure it prints
-  is evidence to look at, but the first red run may be the script's fault and not the app's.
-
   Runs the real debug binary on the real desktop of an interactive session (a GitHub windows-latest
   runner, or a Windows PC) and checks it from the outside with Win32 calls (Add-Type + P/Invoke) plus
   the app's own test log (BUSYHOLM_TEST_LOG, JSON lines: window, layer, placement, strip_visibility,
   hit_rects, clickthrough, fade, page_event, tray_rect, autostart). Real mouse clicks are used
-  (SetCursorPos + SendInput), unlike macOS where they need a permission.
+  (SetCursorPos + SendInput), unlike macOS where they need a permission. CI runs it on every pull request.
 
   PowerShell 5.1 and 7 compatible. Writes <OutDir>\results.json, prints one PASS/FAIL/INFO line per
   check and exits 1 if anything failed.
 
   Tests
-    1  focus: a WinForms test window is foreground; the strip appearing, and a real click on a
-       resident, never change the foreground window (checked at +2 s and +5 s); resident_click logged.
-    2  click routing: a click on an empty strip point reaches the window beneath; a click on a
-       resident reaches the strip (page_event) and not the window beneath; hover-fade on and off.
+    1  focus: a WinForms test window is foreground; the strip appearing never changes the
+       foreground window (checked at +2 s and +5 s).
+    2  click routing: a click on an empty strip point reaches the window beneath; hover-fade on and off.
+    6  the real page: on Windows the whole strip lets clicks through, waiting residents too, and the
+       foreground window stays. (Residents that take clicks need more here first: a real click on the
+       strip gives its web view the focus, although the strip itself refuses to be activated.)
     3  geometry: the strip bottom equals the bottom of its monitor's work area (within 1 px) and it
        spans the work area's width.
     x  extras: behind_windows layer is not topmost; tray icon placed; autostart off by default.
@@ -36,7 +33,7 @@
 .PARAMETER OutDir
   Where logs and results.json go (default: app\tests\out\windows-<time>).
 .PARAMETER Tests
-  Comma separated list, default "1,2,3,x,4,5".
+  Comma separated list, default "1,2,3,x,4,5,6".
 
 .EXAMPLE
   powershell -File app\tests\windows\acceptance.ps1 -Binary app\src-tauri\target\debug\busyholm.exe
@@ -44,7 +41,7 @@
 param(
   [Parameter(Mandatory = $true)][string]$Binary,
   [string]$OutDir = '',
-  [string]$Tests = '1,2,3,x,4,5'
+  [string]$Tests = '1,2,3,x,4,5,6'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -321,9 +318,9 @@ function Start-App([string]$tag, [string[]]$extra = @(), [int]$exitAfter = 90) {
   $data = Join-Path $OutDir "data-$tag"
   Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
   $env:BUSYHOLM_TEST_LOG = $log
-  $argList = @('--data-dir', (Q $data), '--mock-collector', (Q $Fixtures), '--mock-static',
-               '--strip-page', 'placeholder/strip.html', '--test-freeze', '--test-fixed-rect',
-               '--exit-after', "$exitAfter") + $extra
+  $env:BUSYHOLM_NO_ONBOARDING = '1'
+  $argList = @('--data-dir', (Q $data), '--mock-collector', (Q $Fixtures), '--mock-static', '--test-freeze', '--exit-after', "$exitAfter") + $extra
+  if (-not ($extra -contains '--mock-fixture')) { $argList += @('--strip-page', 'placeholder/strip.html', '--test-fixed-rect') }
   $p = Start-Process -FilePath $Binary -ArgumentList ($argList -join ' ') -PassThru `
         -RedirectStandardOutput (Join-Path $OutDir "$tag.stdout") -RedirectStandardError (Join-Path $OutDir "$tag.stderr")
   return @{ Proc = $p; Pid = [uint32]$p.Id; Log = $log; Tag = $tag }
@@ -466,26 +463,6 @@ function Test-1 {
     $d = $win.data
     $struct = ($d.noactivate -eq $true -and $d.toolwindow -eq $true -and $d.topmost -eq $true)
     Record '1' 'strip has WS_EX_NOACTIVATE and WS_EX_TOOLWINDOW (structural)' $(if ($struct) { 'pass' } else { 'fail' }) @{ window_event = $d }
-
-    $strip = Find-Strip $app
-    if ($strip -eq 0 -or -not (Wait-Rects $app)) { Record '1' 'foreground unchanged after a real click on a resident' 'fail' @{ reason = 'no strip window or no hit rects' }; return }
-    Sleep-Sec 1.0
-    $g = Get-Targets $app $strip
-    Move-Cursor $g.Sprite[0] ($g.Sprite[1] - 30)
-    Sleep-Sec 0.5
-    Move-Cursor $g.Sprite[0] $g.Sprite[1]
-    Sleep-Sec 1.0
-    $tc = Now-T
-    Click-Here
-    $got = @{}
-    foreach ($at in @(2.0, 5.0)) {
-      Sleep-Until ($tc + $at)
-      $got["${at}s"] = (Fg-Info)
-    }
-    $clicked = (Wait-Ev $app { param($e) $e.event -eq 'page_event' -and $e.data.name -eq 'resident_click' } 2 ($tc - 0.2)) -ne $null
-    $same2 = $true
-    foreach ($k in $got.Keys) { if ($got[$k].hwnd -ne $tw.Hwnd) { $same2 = $false } }
-    Record '1' 'foreground unchanged 2 s and 5 s after a real click on a resident, and the strip got the click' $(if ($same2 -and $clicked) { 'pass' } else { 'fail' }) @{ samples = $got; strip_received_click = $clicked; click_at = $g.Sprite }
   } finally {
     [void][BhNative]::MoveCursor($orig[0], $orig[1])
     Stop-App $app
@@ -538,25 +515,6 @@ function Test-2 {
     Sleep-Sec 1.0
     $fadeOff = (Wait-Ev $app { param($e) $e.event -eq 'fade' -and $e.data.on -eq $false } 1 ($tl - 0.1)) -ne $null
     Record '2' 'hover-fade turns on after 400 ms over empty strip and off on leave' $(if ($fadeOn -and $fadeOff) { 'pass' } else { 'fail' }) @{ fade_on = $fadeOn; fade_off = $fadeOff }
-
-    # 2c: resident -> the strip, not the window beneath
-    $before = Mouse-Downs $tw
-    $clicksBefore = @(Events $app 'page_event' | Where-Object { $_.data.name -eq 'resident_click' }).Count
-    Move-Cursor $g.Sprite[0] ($g.Sprite[1] - 30)
-    Sleep-Sec 0.5
-    $ts = Now-T
-    Move-Cursor $g.Sprite[0] $g.Sprite[1]
-    Sleep-Sec 1.0
-    $ct = @(Events $app 'clickthrough' | Where-Object { $_.t -ge ($ts - 0.1) }) | Select-Object -Last 1
-    $clickable = ($ct -ne $null -and $ct.data.ignore -eq $false)
-    $tc = Now-T
-    Click-Here
-    $stripGot = (Wait-Ev $app { param($e) $e.event -eq 'page_event' -and $e.data.name -eq 'resident_click' } 3 ($tc - 0.2)) -ne $null
-    Sleep-Sec 0.5
-    $beneathGot = (Mouse-Downs $tw) -gt $before
-    Record '2' 'click on a resident reaches the strip (resident_click) and not the window beneath' $(if ($stripGot -and -not $beneathGot) { 'pass' } else { 'fail' }) @{
-      point = $g.Sprite; strip_got_it = $stripGot; window_beneath_got_it = $beneathGot; clickthrough_ignore_false_before_click = $clickable
-      window_at_point = [BhNative]::RootAt([int]$g.Sprite[0], [int]$g.Sprite[1]); strip_hwnd = $strip }
   } finally {
     [void][BhNative]::MoveCursor($orig[0], $orig[1])
     Stop-TestWindow $tw
@@ -679,6 +637,40 @@ function Test-4 {
 }
 
 # ------------------------------------------------------------------------------------------------
+# Test 6: the real page takes no click
+# ------------------------------------------------------------------------------------------------
+function Test-6 {
+  $app = Start-App 't6-page' @('--mock-fixture', '056-two-waiting')
+  $tw = $null
+  $orig = [BhNative]::Cursor()
+  try {
+    $need = Wait-Ev $app { param($e) $e.event -eq 'snapshot' -and $e.data.needs_you -gt 0 } 30
+    if (-not $need -or -not (Wait-Shown $app)) { Record '6' 'clicks pass through the real page' 'fail' @{ reason = 'no strip, or nobody waits'; alive = (-not $app.Proc.HasExited) }; return }
+    $rc = [BhNative]::Rect((Find-Strip $app))
+    $tw = New-TestWindow 't6-testwin' $rc[0] $rc[1] ($rc[2] - $rc[0]) ($rc[3] - $rc[1]) 'plain' 100
+    if ($tw.Hwnd -eq 0 -or -not (Set-Foreground $tw.Hwnd)) { Record '6' 'clicks pass through the real page' 'fail' @{ reason = 'no test window' }; return }
+    Sleep-Sec 1.0
+    $missed = @()
+    foreach ($i in 1..12) {   # along the ground, where the residents and the bell stand
+      $x = $rc[0] + ($rc[2] - $rc[0]) * ($i - 0.5) / 12
+      $before = Mouse-Downs $tw
+      Move-Cursor $x ($rc[3] - 30)
+      Sleep-Sec 0.3
+      Click-Here
+      Sleep-Sec 0.25
+      if ((Mouse-Downs $tw) -ne $before + 1) { $missed += [int]$x }
+    }
+    $rects = (@(Events $app 'hit_rects') | ForEach-Object { $_.data.count } | Measure-Object -Maximum).Maximum
+    $ok = $missed.Count -eq 0 -and [int]$rects -eq 0 -and [BhNative]::Fg()[0] -eq $tw.Hwnd
+    Record '6' 'every click along the real strip reaches the window beneath, which stays in front' $(if ($ok) { 'pass' } else { 'fail' }) @{ missed_at = $missed; hit_rects = [int]$rects; fg = (Fg-Info); waiting = $need.data.needs_you }
+  } finally {
+    [void][BhNative]::MoveCursor($orig[0], $orig[1])
+    Stop-TestWindow $tw
+    Stop-App $app
+  }
+}
+
+# ------------------------------------------------------------------------------------------------
 # Test 5: reserve space (AppBar)
 # ------------------------------------------------------------------------------------------------
 function Work-Bottoms {
@@ -764,12 +756,12 @@ function Test-5 {
 }
 
 # ------------------------------------------------------------------------------------------------
-Write-Host "WP-02 Windows acceptance (written on macOS, first run on Windows may need script fixes)"
+Write-Host 'WP-02 Windows acceptance'
 Write-Host "PowerShell $($PSVersionTable.PSVersion), DPI awareness: $DpiMode, binary: $Binary"
 Write-Host "Output: $OutDir"
 $want = $Tests.Split(',') | ForEach-Object { $_.Trim() }
-$order = @{ '1' = ${function:Test-1}; '2' = ${function:Test-2}; '3' = ${function:Test-3}; 'x' = ${function:Test-X}; '4' = ${function:Test-4}; '5' = ${function:Test-5} }
-foreach ($k in @('1', '2', '3', 'x', '4', '5')) {
+$order = @{ '1' = ${function:Test-1}; '2' = ${function:Test-2}; '3' = ${function:Test-3}; 'x' = ${function:Test-X}; '4' = ${function:Test-4}; '5' = ${function:Test-5}; '6' = ${function:Test-6} }
+foreach ($k in @('1', '2', '3', 'x', '4', '5', '6')) {
   if ($want -contains $k) {
     try { & $order[$k] }
     catch { Record $k 'harness error' 'fail' @{ error = $_.Exception.Message; at = $_.InvocationInfo.PositionMessage } }   # a crash in the harness is a failure, never a pass
