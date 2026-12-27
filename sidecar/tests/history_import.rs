@@ -212,6 +212,21 @@ fn a_codex_fork_does_not_take_the_turns_of_its_origin_in_either_file_order() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn one_unreadable_log_alone_is_counted_and_leaves_no_days() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new("unreadable-only");
+    h.write("claude/projects/-invented/locked.jsonl", &session());
+    let locked = h.0.join("claude/projects/-invented/locked.jsonl");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0)).unwrap();
+    let counted = read(&Fsx::real(), &h.roots(), Arc::new(FixedCalendar(0)), UNTIL, &AtomicBool::new(false), Duration::ZERO, &mut |_, _| {});
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+    let (days, unread) = counted.unwrap();
+    assert_eq!(unread, 1, "the locked file is the one unread log");
+    assert!(days.is_empty(), "its unread lines must not be guessed or counted");
+}
+
 #[test]
 fn a_file_that_cannot_be_read_is_counted_and_the_rest_stays() {
     let h = Home::new("unread");

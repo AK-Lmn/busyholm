@@ -560,7 +560,7 @@ impl Collector {
         days.retain(|day,_|*day<first);
         // Noon in UTC says the local day in every time zone; the hour itself is nobody's business.
         let noon=today.parse::<jiff::civil::Date>().ok().and_then(|d|d.at(12,0,0,0).to_zoned_datetime(jiff::tz::TimeZone::UTC).ok()).map(|z|z.timestamp().as_millisecond() as u64);
-        let (Some(imported_at),None,false)=(noon,&ledger.backfill,days.is_empty()) else {return false;};
+        let (Some(imported_at),None)=(noon,&ledger.backfill) else {return false;};
         let before=ledger.clone();ledger.backfill=Some(Backfill{imported_at,days});
         if ledger.validate().is_err() {*ledger=before;return false;}
         true
