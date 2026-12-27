@@ -20,13 +20,13 @@ You only have to do this once. After that, Busyholm opens with a normal double-c
 
 Pick one:
 
-- **The DMG** (`Busyholm-0.1.6.dmg`), recommended.
-- **The zip** (`Busyholm-0.1.6.app.zip`), if the DMG gives you trouble.
+- **The DMG** (`Busyholm-0.1.7.dmg`), recommended.
+- **The zip** (`Busyholm-0.1.7.app.zip`), if the DMG gives you trouble.
 
 Your browser saves it in your Downloads folder.
 
 Optional, for people comfortable with Terminal: the release also has a `SHA256SUMS` file. In Terminal, run
-`shasum -a 256 ~/Downloads/Busyholm-0.1.6.dmg` (or `shasum -a 256 ~/Downloads/Busyholm-0.1.6.app.zip` if you got the
+`shasum -a 256 ~/Downloads/Busyholm-0.1.7.dmg` (or `shasum -a 256 ~/Downloads/Busyholm-0.1.7.app.zip` if you got the
 zip) and check that the long code it prints matches the line for that file in `SHA256SUMS`. If it does not match,
 delete the download and do not open it.
 
@@ -34,13 +34,13 @@ delete the download and do not open it.
 
 If you downloaded the DMG:
 
-1. Double-click `Busyholm-0.1.6.dmg` in Downloads. A window opens with the Busyholm icon and an Applications folder.
+1. Double-click `Busyholm-0.1.7.dmg` in Downloads. A window opens with the Busyholm icon and an Applications folder.
 2. Drag the Busyholm icon onto the Applications folder.
 3. Close the window, then eject the disk: in the Finder sidebar, click the eject button next to the Busyholm disk.
 
 If you downloaded the zip:
 
-1. Double-click `Busyholm-0.1.6.app.zip` in Downloads. Your Mac unpacks it into `Busyholm.app` next to it.
+1. Double-click `Busyholm-0.1.7.app.zip` in Downloads. Your Mac unpacks it into `Busyholm.app` next to it.
 2. Drag `Busyholm.app` into the Applications folder (in the Finder sidebar).
 
 ## Step 3: open it the first time
@@ -113,7 +113,8 @@ was edited or came back with an older settings file. A hook whose command was ed
 ## Removing Busyholm
 
 1. Open Busyholm's Settings and choose **Delete everything**. It disconnects Busyholm from Claude Code and Codex,
-   turns off Open at login, removes Busyholm's own files and closes the app.
+   turns off Open at login, removes Busyholm's own files and closes the app. If a status line or a hook of Busyholm was
+   edited, it stops before it changes anything and says what to do. Do that, then choose it again.
 2. Drag Busyholm from Applications to the Trash.
 
 ## Where these steps come from
