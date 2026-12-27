@@ -123,6 +123,9 @@ pub struct Core {
     world_gen: AtomicU64,
     watch_registered: AtomicBool,
     apps: AgentApps,
+    /// Work for the main thread, in order; see `on_main`.
+    #[cfg(windows)]
+    later: Mutex<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>>,
 }
 
 fn core(app: &AppHandle) -> Arc<Core> {
@@ -194,7 +197,29 @@ fn set_frame(w: &WebviewWindow, r: PRect, scale: f64) {
 // Boot data for pages
 // ------------------------------------------------------------------------------------------------
 
+/// Hands work to the main thread from a thread of its own, one piece after the other.
+#[cfg(windows)]
+fn main_thread_queue(app: &AppHandle) -> std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>> {
+    let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for f in rx {
+            let _ = app.run_on_main_thread(f);
+        }
+    });
+    tx
+}
+
 impl Core {
+    /// Any thread: for work that may build a window. Asked on the main thread, `run_on_main_thread` runs it at once, that
+    /// is inside the command or menu event that asked, and on Windows a window built there hangs the app.
+    fn on_main(&self, f: impl FnOnce() + Send + 'static) {
+        #[cfg(windows)]
+        let _ = self.later.lock().unwrap().send(Box::new(f));
+        #[cfg(not(windows))]
+        let _ = self.app.run_on_main_thread(f);
+    }
+
     fn settings(&self) -> Settings {
         self.settings.lock().unwrap().get().clone()
     }
@@ -326,6 +351,13 @@ impl Core {
         Ok(())
     }
 
+    /// Main thread. A failure is logged; the 5 s check tries again.
+    fn create_strip_or_say(self: &Arc<Self>) {
+        if let Err(e) = self.create_strip() {
+            log("strip_error", json!({ "error": e }));
+        }
+    }
+
     fn log_placement(&self, m: &MonitorInfo, p: Placement) {
         let (lx, ly, lw, lh) = p.logical();
         log("placement", json!({ "monitor": m.name, "scale": p.scale, "rect_px": rect_json(p.rect), "logical": [lx, ly, lw, lh],
@@ -412,9 +444,7 @@ impl Core {
     fn relayout(self: &Arc<Self>, force: bool) {
         let Some(w) = self.app.get_webview_window("strip") else {
             if self.settings().strip.enabled && platform::strip_support() == StripSupport::Supported {
-                if let Err(e) = self.create_strip() {
-                    log("strip_error", json!({ "error": e }));
-                }
+                self.create_strip_or_say();
             }
             return;
         };
@@ -863,7 +893,7 @@ impl Core {
     fn open_surface(self: &Arc<Self>, surface: &str) {
         let me = self.clone();
         let s = surface.to_string();
-        let _ = self.app.run_on_main_thread(move || match s.as_str() {
+        self.on_main(move || match s.as_str() {
             "ambient" => me.open_ambient(),
             "popover" => {
                 let anchor = me.app.tray_by_id("main").and_then(|t| t.rect().ok().flatten()).map(|r| {
@@ -894,7 +924,7 @@ impl Core {
         log("settings_saved", json!({}));
         let me = self.clone();
         let (o, n) = (old.clone(), new.clone());
-        let _ = self.app.run_on_main_thread(move || me.apply_settings_change(&o, &n));
+        self.on_main(move || me.apply_settings_change(&o, &n));
         let _ = self.app.emit("bh:settings", &new);
         Ok(new)
     }
@@ -903,7 +933,7 @@ impl Core {
     fn apply_settings_change(self: &Arc<Self>, old: &Settings, new: &Settings) {
         if old.strip.enabled != new.strip.enabled {
             if new.strip.enabled && self.app.get_webview_window("strip").is_none() && platform::strip_support() == StripSupport::Supported {
-                let _ = self.create_strip();
+                self.create_strip_or_say();
             }
             self.set_hidden(Hide::Disabled, !new.strip.enabled);
         }
@@ -1036,7 +1066,7 @@ fn build_tray(app: &AppHandle, c0: &Arc<Core>) -> tauri::Result<()> {
                 let z = rect.size.to_physical::<f64>(1.0);
                 let anchor = (p.x, p.y, z.width, z.height);
                 let c2 = c.clone();
-                let _ = c.app.run_on_main_thread(move || c2.toggle_popover(Some(anchor)));
+                c.on_main(move || c2.toggle_popover(Some(anchor)));
             }
         })
         .build(app)?;
@@ -1176,6 +1206,12 @@ fn bh_hit_rects(window: WebviewWindow, core: CoreState<'_>, msg: serde_json::Val
     Ok(())
 }
 
+/// Whether the strip is shown now, for its page: messages sent before the page listens are lost.
+#[tauri::command]
+fn bh_strip_visible(core: CoreState<'_>) -> bool {
+    core.strip.lock().unwrap().shown
+}
+
 #[tauri::command]
 fn bh_visibility_ack(window: WebviewWindow, visible: bool) {
     log("visibility_ack", json!({ "label": window.label(), "visible": visible }));
@@ -1306,13 +1342,13 @@ pub fn run() {
                     if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
                         let c = core(app);
                         let c2 = c.clone();
-                        let _ = c.app.run_on_main_thread(move || c2.toggle_ambient());
+                        c.on_main(move || c2.toggle_ambient());
                     }
                 })
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            bh_get_snapshot, bh_get_world_inputs, bh_hit_rects, bh_visibility_ack, bh_renderer_stats, bh_ambient_exit, bh_get_settings, bh_set_settings, bh_open, bh_close, bh_page_event, bh_agent_apps, bh_go_to_agent,
+            bh_get_snapshot, bh_get_world_inputs, bh_hit_rects, bh_strip_visible, bh_visibility_ack, bh_renderer_stats, bh_ambient_exit, bh_get_settings, bh_set_settings, bh_open, bh_close, bh_page_event, bh_agent_apps, bh_go_to_agent,
             wp11_glue::bh_connect_status, wp11_glue::bh_connect_preview, wp11_glue::bh_disconnect_preview, wp11_glue::bh_connect_apply, wp11_glue::bh_delete_everything, wp11_glue::bh_onboarding, wp11_glue::bh_third_party_notices
         ])
         .setup(move |app| {
@@ -1339,6 +1375,8 @@ pub fn run() {
                 world_gen: AtomicU64::new(0),
                 watch_registered: AtomicBool::new(false),
                 apps: AgentApps::new(),
+                #[cfg(windows)]
+                later: Mutex::new(main_thread_queue(&h)),
             });
             app.manage(core.clone());
 
@@ -1368,8 +1406,8 @@ pub fn run() {
                     if !core.settings().strip.enabled {
                         core.strip.lock().unwrap().hidden.insert(Hide::Disabled);
                         log("strip_off", json!({}));
-                    } else if let Err(e) = core.create_strip() {
-                        log("strip_error", json!({ "error": e }));
+                    } else {
+                        core.create_strip_or_say();
                     }
                     core.start_poller();
                     // SPEC 6.5 backstop: re-check displays and fullscreen every 5 s, in case an OS

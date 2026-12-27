@@ -70,6 +70,7 @@ Before any page script runs, the core sets `window.__BUSYHOLM_BOOT__`:
 | `bh_get_snapshot` | none | Snapshot v2 or `null` | Call once at start; later snapshots come as events. |
 | `bh_get_world_inputs` | none | `{ seed, ledger, choices }` or `null` | Same object as `bh:world-inputs` and the boot data. |
 | `bh_hit_rects` | `{ msg: HitRects v1 }` | nothing, or an error string | Strip only. Send a full replacement set whenever interactive objects move or appear (at most 64, logical CSS px, origin at the top-left of the page). An empty list makes the whole strip click-through. The core validates it against the contract and rejects anything invalid. |
+| `bh_strip_visible` | none | bool | Strip: whether it is shown now. Ask after listening to `bh:visibility`, since a message sent before that is lost. |
 | `bh_visibility_ack` | `{ visible: bool }` | nothing | Optional: tells the core the page reached 0 fps or resumed. |
 | `bh_ambient_exit` | none | nothing | Ambient page: call on any key, click or mouse move over 8 px (SPEC 6.4). |
 | `bh_get_settings` | none | Settings v1 | |
