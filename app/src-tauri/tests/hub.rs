@@ -50,12 +50,17 @@ fn start(items: Vec<(Duration, Feed)>) -> (Hub, Arc<Rec>, Arc<Mutex<Vec<Instant>
 #[test]
 fn snapshots_are_coalesced_to_4_per_second_and_the_newest_arrives() {
     let items: Vec<_> = (0..100).map(|i| (Duration::from_millis(10), Feed::Snapshot(snap(T0 + i)))).collect();
-    let (hub, rec, _) = start(items);
-    std::thread::sleep(Duration::from_millis(1700));
+    let (hub, rec, sent) = start(items);
+    // A busy machine sleeps much longer than 10 ms at a time, so wait for the end and not for a fixed time.
+    let newest = || rec.snaps.lock().unwrap().last().map(|s| s.1);
+    let limit = Instant::now() + Duration::from_secs(30);
+    while newest() != Some(T0 + 99) && Instant::now() < limit { std::thread::sleep(Duration::from_millis(20)); }
+    let sent = sent.lock().unwrap().clone();
+    let most = (sent[sent.len() - 1] - sent[0]).as_millis() / 250 + 3;
     let snaps = rec.snaps.lock().unwrap().clone();
     hub.shutdown();
     assert!(!snaps.is_empty(), "something was delivered");
-    assert!(snaps.len() <= 7, "at most about 4 per second over ~1.2 s, got {}", snaps.len());
+    assert!(snaps.len() as u128 <= most, "at most about 4 per second, so {most}, got {}", snaps.len());
     for w in snaps.windows(2) {
         assert!(w[1].0 - w[0].0 >= Duration::from_millis(240), "deliveries at least 250 ms apart");
     }
