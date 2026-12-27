@@ -214,6 +214,7 @@ export class CanvasView implements View {
       }
     }
     if (this.prev && this.cur && dl.t - this.cur.at >= FADE_S) this.prev = null;
+    if (!this.prev) this.bgPrev = null;
   }
 
   // ------------------------------------------------------------------ frame

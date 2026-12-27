@@ -1,4 +1,4 @@
-/** What the canvas view keeps in memory: only the sprites on the island. */
+/** What the canvas view keeps in memory: only the sprites on the island, and no second background after a crossfade. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRenderer } from '../src/browser.ts';
@@ -22,17 +22,17 @@ class FakeCanvas {
   getContext() { return this.context; }
 }
 
-function strip(run: (r: ReturnType<typeof createRenderer>) => void): void {
+function strip(run: (r: ReturnType<typeof createRenderer>, at: (hour: number) => void) => void): void {
   const g = globalThis as unknown as Record<string, unknown>;
   const before = ['OffscreenCanvas', 'DOMMatrix', 'Path2D'].map((k) => [k, g[k]] as const);
   g.OffscreenCanvas = FakeCanvas;
   g.DOMMatrix = class { translate() { return this; } scale() { return this; } };
   g.Path2D ??= class { moveTo() {} lineTo() {} closePath() {} quadraticCurveTo() {} bezierCurveTo() {} addPath() {} rect() {} ellipse() {} arc() {} };
   try {
-    const now = new Date(2026, 9, 12, 12, 0, 0);
+    let now = new Date(2026, 9, 12, 12, 0, 0);
     const r = createRenderer({ surface: 'strip', width: 1440, height: 112, dpr: 2, canvas: new FakeCanvas() as unknown as HTMLCanvasElement, scheduler: 'manual', date: () => now });
     r.setWorld(hamlet());
-    run(r);
+    run(r, (hour) => { now = new Date(2026, 9, 12, hour, 0, 0); });
     assert.deepEqual(r.errors(), []);
     r.destroy();
   } finally {
@@ -50,5 +50,19 @@ test('an empty island loads no residents, the first one that comes brings its ow
     r.advance(3000);
     const one = r.debugMemory();
     assert.ok(empty.atlasMB < one.atlasMB, `empty ${empty.atlasMB} MB, one resident ${one.atlasMB} MB`);
+  });
+});
+
+test('the background of the old light goes when the crossfade is over', () => {
+  strip((r, at) => {
+    r.setSnapshot(snapshot([]));
+    r.advance(3000);
+    const calm = r.debugMemory();
+    at(19);
+    let most = 0;
+    for (let i = 0; i < 400; i++) { r.advance(100); most = Math.max(most, r.debugMemory().bgMB); }
+    assert.ok(most > calm.bgMB, 'the light changed and faded');
+    assert.equal(r.debugMemory().prevPlanesMB, 0);
+    assert.equal(r.debugMemory().bgMB, calm.bgMB);
   });
 });
