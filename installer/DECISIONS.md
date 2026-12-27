@@ -95,10 +95,15 @@ Each fix has a test that failed first (`wp07_claude.rs`, `wp07_disconnect.rs`, f
    wrapper around a line of the user that the record knows nothing about, and a user can type behind our line. Disconnect took
    all of it out, or put another line in its place (0.1.0 to 0.1.6). It now takes out only a line whose command is what it
    writes for this record in this data folder, or whose value has the hash that was recorded when it wrapped the user's line (so
-   a moved data folder is no obstacle). Any other stays, with its entry, and the plan says so and names the saved copy of what
-   the user had; once it no longer carries our tag, disconnect finishes. The text we write has been the same since 0.1.0. If it
+   a moved data folder is no obstacle there). Any other stays, with its entry, and the plan says so and names the saved copy of
+   what the user had, if there is one; once it no longer carries our tag, disconnect finishes. A line that wrapped nothing also
+   stays after a move, because its record can have been made from what was in the file. The text we write has been the same since 0.1.0. If it
    ever changes, a line without a replaced one still needs the older text: its record can have been made from what was in the
    file.
+7. **Words of the user in a hook of ours.** The same rule: a hook goes when its `command` and `args` are what we write, or when it
+   has the hash in its record. One with anything else in them stays, with its entry; the others go. Before (0.1.0 to 0.1.6) it was
+   removed, which "Delete everything" did not say. Other fields, such as a changed `timeout`, only describe our own call: such a
+   hook still goes, and the preview says so. Connect still replaces a changed hook, as its preview says.
 
 Gemini leads rejected: Windows `cmd.exe` quoting (already a documented limitation, not testable here); the `apply` window between the
 last check and the rename (very short since the file is read again right before the rename, and agents write by rename too; no
