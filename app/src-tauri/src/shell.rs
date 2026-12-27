@@ -1361,7 +1361,11 @@ pub fn run() {
 
             match platform::strip_support() {
                 StripSupport::Supported => {
-                    if let Err(e) = core.create_strip() {
+                    // A strip that is switched off is not made at all until it is switched on.
+                    if !core.settings().strip.enabled {
+                        core.strip.lock().unwrap().hidden.insert(Hide::Disabled);
+                        log("strip_off", json!({}));
+                    } else if let Err(e) = core.create_strip() {
                         log("strip_error", json!({ "error": e }));
                     }
                     core.start_poller();
@@ -1370,6 +1374,9 @@ pub fn run() {
                     let c = core.clone();
                     std::thread::Builder::new().name("bh-backstop".into()).spawn(move || loop {
                         std::thread::sleep(Duration::from_secs(5));
+                        if c.app.get_webview_window("strip").is_none() && !c.settings().strip.enabled {
+                            continue;
+                        }
                         let ms = monitors(&c.app);
                         if sig(&ms) != c.strip.lock().unwrap().monitors_sig {
                             let c2 = c.clone();

@@ -13,6 +13,7 @@ window placed under the strip. That is the same oracle the earlier stack spike u
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import time
@@ -388,6 +389,23 @@ def extra_layers():
         app.stop()
 
 
+def extra_strip_off():
+    # A strip that is switched off costs nothing: no window and no page, also when the displays are checked every 5 s.
+    data = OUT / "data-x-strip-off"
+    data.mkdir(parents=True, exist_ok=True)
+    shutil.copy(APP_DIR.parent / "fixtures/contracts/settings.v1/valid/005-strip-disabled.json", data / "settings.json")
+    app = App("x-strip-off", exit_after=30)
+    try:
+        said = app.wait(ev_is("strip_off"), 15)
+        time.sleep(7)
+        made = [e["data"].get("label") for e in app.events("window")]
+        wins = strip_window(app)
+        record("x", "a strip that is switched off is not made", "pass" if (said and app.alive() and "strip" not in made and not wins) else "fail",
+               {"said": bool(said), "windows_made": made, "on_screen": len(wins)})
+    finally:
+        app.stop()
+
+
 def extra_ambient():
     before = frontmost()
     app = App("x-ambient", "--open", "ambient", "--test-close-ambient-after", "4", exit_after=30)
@@ -482,7 +500,7 @@ def main():
     tests = sys.argv[2].split(",") if len(sys.argv) > 2 else ["1", "2", "3", "4", "5", "x"]
     probe_click_permission()
     order = [("1", test1_focus), ("2", test2_click_routing), ("3", test3_geometry), ("5", test5_mac_fallback),
-             ("x", extra_layers), ("x", extra_raise), ("x", extra_popover), ("x", extra_ambient), ("x", extra_single_instance),
+             ("x", extra_layers), ("x", extra_strip_off), ("x", extra_raise), ("x", extra_popover), ("x", extra_ambient), ("x", extra_single_instance),
              ("4", test4_fullscreen)]
     for k, fn in order:
         if k in tests:
