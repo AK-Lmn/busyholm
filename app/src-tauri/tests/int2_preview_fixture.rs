@@ -7,6 +7,9 @@
 //! onboarding page and checks every event name is visible (ui/test/browser/int2-preview.test.mjs).
 //!
 //! Regenerate with `BUSYHOLM_REGEN_FIXTURE=1 cargo test --test int2_preview_fixture`.
+//!
+//! The fixture is the plan of macOS and Linux: on Windows the command lines are others.
+#![cfg(not(windows))]
 
 use busyholm_app::connect::{Connector, Part};
 use busyholm_installer::{Layout, Sources};

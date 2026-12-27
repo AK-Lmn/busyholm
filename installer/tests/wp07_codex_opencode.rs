@@ -53,7 +53,8 @@ fn codex_matrix_append_is_exact_and_config_toml_is_never_touched() {
             let h = &groups[groups.len() - 1]["hooks"][0];
             assert_eq!(h["type"], "command");
             let cmd = h["command"].as_str().unwrap();
-            assert!(cmd.starts_with(&format!("'{}'", sb.layout.shim_path().to_str().unwrap())), "{name}: path with a space must be quoted: {cmd}");
+            let shim = sb.layout.shim_path().to_str().unwrap().to_string();
+            assert!(cmd.starts_with(&if cfg!(windows) { format!("cmd /c \"{shim}\" ") } else { format!("'{shim}'") }), "{name}: path with a space must be quoted: {cmd}");
             assert!(cmd.contains("hook --agent codex") && cmd.contains(&format!("--owner {tag}")), "{name}: {cmd}");
             assert_eq!(h["async"], true);
             let t = h["timeout"].as_u64().unwrap();
@@ -228,4 +229,103 @@ fn manifest_is_valid_private_and_survives_a_reload() {
     std::fs::write(sb.layout.manifest_path(), b"{ nope").unwrap();
     assert!(sb.installer().load_manifest().is_err());
     assert!(sb.installer().plan_install(&[Component::ClaudeHooks], &sb.sources).is_err());
+}
+
+/// What Windows gets, checked on every system; `shim/tests/e2e_windows.rs` runs these lines there.
+#[test]
+fn the_command_lines_for_windows() {
+    use busyholm_installer::Shell;
+    let with = |own: &str, shell: Shell, c: Component, at: &str| {
+        let sb = sandbox();
+        sb.write_settings(serde_json::json!({ "statusLine": { "type": "command", "command": own } }).to_string().as_bytes());
+        let inst = sb.installer().with_shell(shell);
+        inst.apply(&inst.plan_install(&[c], &sb.sources).unwrap()).unwrap();
+        let file = if c == Component::CodexHooks { sb.layout.codex_hooks() } else { sb.settings() };
+        let v = parse(&std::fs::read(file).unwrap());
+        let data = sb.layout.data_dir.to_str().unwrap().to_string();
+        v.pointer(at).unwrap().as_str().unwrap().replace(&data, "D")
+    };
+    let line = |shell: Shell, c: Component, at: &str| with("~/mine.sh 'a b'", shell, c, at);
+    for shell in [Shell::GitBash, Shell::PowerShell] {
+        let l = line(shell, Component::CodexHooks, "/hooks/Stop/0/hooks/0/command");
+        assert!(l.starts_with("cmd /c \"D") && l.contains("\" hook --agent codex --owner "), "{l}");
+        assert_eq!((l.matches('"').count(), l.contains("--runtime")), (2, false), "cmd takes a path with a space and a bracket only as the one quoted word: {l}");
+    }
+    let l = line(Shell::PowerShell, Component::ClaudeStatusline, "/statusLine/command");
+    assert!(l.starts_with("if (Test-Path -LiteralPath 'D") && l.contains("--shell powershell --owner ") && l.ends_with("else { Invoke-Expression '~/mine.sh ''a b''' }"), "{l}");
+    let l = with("echo ‘a’ ‚b‛", Shell::PowerShell, Component::ClaudeStatusline, "/statusLine/command");
+    assert!(l.ends_with("else { Invoke-Expression 'echo ‘‘a’’ ‚‚b‛‛' }"), "PowerShell ends a word at these too: {l}");
+    let l = with("$Input | ./mine.ps1", Shell::PowerShell, Component::ClaudeStatusline, "/statusLine/command");
+    assert!(!l.contains("$Input") && l.contains("--prev-file 'D"), "it would take the input away from the helper: {l}");
+    let l = line(Shell::GitBash, Component::ClaudeStatusline, "/statusLine/command");
+    assert!(l.starts_with("if [ -x 'D") && l.ends_with(r"eval '~/mine.sh '\''a b'\'''; fi"), "{l}");
+}
+
+/// The names come from a run of every sign through `cmd`, PowerShell 5.1 and 7 (installer/DECISIONS.md).
+#[test]
+fn codex_is_refused_only_for_a_folder_name_that_breaks_its_line_on_windows() {
+    use busyholm_installer::{InstallError, Shell};
+    let plan = |name: &str, shell: Shell, c: Component| {
+        let mut sb = sandbox();
+        sb.layout.data_dir = sb.tmp.path().join(name).join("Busyholm");
+        sb.installer().with_shell(shell).plan_install(&[c], &sb.sources).map(|_| ())
+    };
+    let good = ["plain", "Sam O'Neil (Work)", "Sam O’Neil", "José", "100%", "sam@host", "a, b; c=d", "#[a]{b}~!+-_)", "日本"];
+    let bad = [
+        ("R&D team", "\"&\""), ("a^b", "\"^\""), ("Ca$h", "\"$\""), ("x$(ni pwned)", "\"$\""), ("a`b c", "\"`\""), ("“a”", "\"“\""), ("a”", "\"”\""),
+        ("„a", "\"„\""), ("sam@host (x)", "\"@\" and a space"), ("a(b", "\"(\""), ("a,b", "\",\""), ("a;b", "\";\""), ("a=b", "\"=\""),
+        ("%TEMP%", "two \"%\""), ("50% x% y", "two \"%\""),
+    ];
+    for shell in [Shell::GitBash, Shell::PowerShell] {
+        for name in good {
+            plan(name, shell, Component::CodexHooks).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+        for (name, says) in bad {
+            match plan(name, shell, Component::CodexHooks) {
+                Err(InstallError::CodexFolder { what }) => assert_eq!(what, says, "{name}"),
+                other => panic!("{name}: {other:?}"),
+            }
+            for c in [Component::ClaudeHooks, Component::ClaudeStatusline] {
+                plan(name, shell, c).unwrap_or_else(|e| panic!("{name}: {e}"));
+            }
+        }
+    }
+    for (name, _) in bad {
+        plan(name, Shell::Posix, Component::CodexHooks).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// Git for Windows can come or go between Connect and Disconnect, and with it the shell the line is written for.
+#[test]
+fn a_status_line_written_for_the_other_shell_is_still_ours() {
+    use busyholm_installer::Shell;
+    for own in [r#"{"statusLine":{"type":"command","command":"echo 'mine'"}}"#, "{}"] {
+        for (then, now) in [(Shell::PowerShell, Shell::GitBash), (Shell::GitBash, Shell::PowerShell)] {
+            let sb = sandbox();
+            sb.write_settings(own.as_bytes());
+            let inst = sb.installer().with_shell(then);
+            inst.apply(&inst.plan_install(&[Component::ClaudeStatusline], &sb.sources).unwrap()).unwrap();
+            let inst = sb.installer().with_shell(now);
+            inst.apply(&inst.plan_disconnect(&[]).unwrap()).unwrap();
+            assert_eq!(sb.read_settings(), own.as_bytes(), "{then:?}, {now:?}");
+        }
+    }
+}
+
+/// A wrapper of ours without a record, from a restored file, holds the only copy of the user's own line.
+#[test]
+fn a_wrapper_without_a_record_is_refused_for_every_shell() {
+    use busyholm_installer::Shell;
+    for shell in [Shell::Posix, Shell::GitBash, Shell::PowerShell] {
+        let sb = sandbox();
+        sb.write_settings(br#"{"model":"m","statusLine":{"type":"command","command":"echo mine"}}"#);
+        let inst = sb.installer().with_shell(shell);
+        inst.apply(&inst.plan_install(&[Component::ClaudeStatusline, Component::CodexHooks], &sb.sources).unwrap()).unwrap();
+        let wrapped = sb.read_settings();
+        inst.apply(&inst.plan_disconnect(&[Component::ClaudeStatusline]).unwrap()).unwrap();
+        sb.write_settings(&wrapped);
+        let refused = inst.plan_install(&[Component::ClaudeStatusline], &sb.sources).map(|_| ()).unwrap_err().to_string();
+        assert!(refused.contains("no record of"), "{shell:?}: {refused}");
+        assert_eq!(sb.read_settings(), wrapped);
+    }
 }
