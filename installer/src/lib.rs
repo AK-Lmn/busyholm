@@ -1191,7 +1191,7 @@ impl Installer {
                 self.save_manifest(&f.manifest_after)?;
             }
             // Another program can save during backups, earlier files or the temporary write.
-            // Recheck right before rename or removal. There is no shared lock with the agent.
+            // Recheck right before every try to rename or remove. There is no shared lock with the agent.
             let recheck = || {
                 if fsio::read_regular(&f.path)? != f.old {
                     return Err(InstallError::ChangedDuringApply { path: f.path.clone() });
@@ -1209,8 +1209,7 @@ impl Installer {
                     }
                 }
                 None => {
-                    recheck()?;
-                    fsio::remove_file(&f.path)?;
+                    fsio::remove_file_checked(&f.path, recheck)?;
                     if f.target == InstallTarget::ShimBinary {
                         if let Some(dir) = f.path.parent() {
                             let _ = std::fs::remove_dir(dir);
@@ -1843,6 +1842,30 @@ mod tests {
         let inst = Installer::new(layout);
         let install = inst.plan_install(&[Component::CodexHooks], &sources).unwrap();
         let connected = inst.apply(&install).unwrap();
+    #[test]
+    #[cfg(windows)]
+    fn every_try_checks_the_file_first() {
+        use std::cell::Cell;
+        let path = Path::new("x");
+        let busy = |code| std::io::Error::from_raw_os_error(code);
+        // The check itself may meet the lock; and a change that shows up between two tries ends them.
+        let (checks, tries) = (Cell::new(0), Cell::new(0));
+        let check = || {
+            checks.set(checks.get() + 1);
+            match checks.get() {
+                1 => Err(io_err(path, busy(32))),
+                2 | 3 => Ok(()),
+                _ => Err(InstallError::ChangedDuringApply { path: path.into() }),
+            }
+        };
+        let refused = fsio::patient(path, check, || {
+            tries.set(tries.get() + 1);
+            Err(busy(5))
+        });
+        assert!(matches!(refused, Err(InstallError::ChangedDuringApply { .. })), "{refused:?}");
+        assert_eq!((checks.get(), tries.get()), (4, 2));
+    }
+
         let plan = inst.plan_disconnect(&[]).unwrap();
         inst.prepare(&plan).unwrap();
         std::fs::write(&hooks, b"{}").unwrap();
