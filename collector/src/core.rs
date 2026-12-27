@@ -5,6 +5,7 @@ use busyholm_contracts::{ledger::{Backfill,LedgerDays},AgentEvent,Ledger,Snapsho
     snapshot::{AgentState as S,SnapshotAgent,ToolStatus,HooksStatus,Presence,Attention,Coverage,CoverageReason},
     moment::MomentKind as M,pending_alerts::{PendingAlerts,PendingAlert}};
 use crate::{Clock,CollectorOutput,UsageStore,ledger::{LedgerStore,Counter,Calendar,LocalCalendar},coverage::{CoverageEntry,CoverageFile,HOOK_GRACE_MS,MAX_ENTRIES,MISS_LIMIT}};
+use jiff::ToSpan;
 const FRESH:u64=5000;
 const QUIET:u64=1800000;
 // A Claude permission notification comes about 6 s after the request. Within 2 s of the turn end it can
@@ -559,7 +560,13 @@ impl Collector {
         let first=ledger.days.keys().next().filter(|d|**d<today).unwrap_or(&today).clone();
         days.retain(|day,_|*day<first);
         // Noon in UTC says the local day in every time zone; the hour itself is nobody's business.
-        let noon=today.parse::<jiff::civil::Date>().ok().and_then(|d|d.at(12,0,0,0).to_zoned_datetime(jiff::tz::TimeZone::UTC).ok()).map(|z|z.timestamp().as_millisecond() as u64);
+        // A clock can be behind a day that is already counted. Do not write the import into that past:
+        // future counts would then have grown up without materials that suddenly appear behind them.
+        let last_counted=ledger.days.keys().next_back().cloned().unwrap_or_else(||ledger.founded_day.clone());
+        let last_known=last_counted.max(ledger.founded_day.clone());
+        let after=last_known.parse::<jiff::civil::Date>().ok().and_then(|d|d.checked_add(1.day()).ok()).map(|d|d.to_string());
+        let import_day=if today<last_known {after} else {Some(today)};
+        let noon=import_day.and_then(|day|day.parse::<jiff::civil::Date>().ok().and_then(|d|d.at(12,0,0,0).to_zoned_datetime(jiff::tz::TimeZone::UTC).ok()).map(|z|z.timestamp().as_millisecond() as u64));
         let (Some(imported_at),None)=(noon,&ledger.backfill) else {return false;};
         let before=ledger.clone();ledger.backfill=Some(Backfill{imported_at,days});
         if ledger.validate().is_err() {*ledger=before;return false;}

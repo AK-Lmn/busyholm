@@ -2,6 +2,6 @@
   "note": "SHA-256 over the newline-joined SHA-256 hashes of canonical JSON of grow() for the determinism corpus (test/cases.ts). Regenerate only when the economy config or the engine changes on purpose, and say so in the commit.",
   "master": 1592590344,
   "count": 1000,
-  "digest": "b5dd7e6135042936dfc23e2d3891cfe0482b4ca0a5a81c25ab1bb7198cad68bd",
-  "recorded_with": "v24.22.3"
+  "digest": "c5e3a8a92b5f4f137995631f7c0be59b83dceec35f53530344f7597c8aa73fd3",
+  "recorded_with": "v26.8.1"
 }

@@ -380,6 +380,23 @@ fn a_day_counted_live_and_today_are_never_imported() {
     assert_eq!(core.ledger().days, old.days);
 }
 
+#[test]
+fn a_clock_behind_the_counted_days_cannot_write_the_import_into_their_past() {
+    let noon = 1_791_806_400_000; // 2026-10-12
+    let clock = Arc::new(FakeClock::new(noon));
+    clock.set_wall(noon - 3 * 86_400_000); // 2026-10-09, behind the counted 10th
+    let mut core = collector::Collector::with_calendar(clock, 7, Arc::new(FixedCalendar(0)));
+    let day = serde_json::json!({ "claude": { "turns": 5, "interrupted_turns": 0, "sessions": 1, "working_seconds": 60, "needs_you": 0, "errors": 0, "recovered": 0, "limit_hits": 0, "subagent_turns": 0 } });
+    let mut old = core.ledger().clone();
+    old.founded_day = "2026-10-01".into();
+    old.days = serde_json::from_value(serde_json::json!({ "2026-10-10": day.clone() })).unwrap();
+    core.load_ledger(old).unwrap();
+    let history: LedgerDays = serde_json::from_value(serde_json::json!({ "2026-10-05": day })).unwrap();
+    assert!(core.import_history(history));
+    let imported = core.ledger().backfill.as_ref().unwrap().imported_at;
+    assert_eq!(FixedCalendar(0).day(imported), "2026-10-11", "after the counted 10th, never inside it");
+}
+
 /// Memory does not grow with the files: a line is dropped before the next one is read.
 #[test]
 fn a_large_file_is_read_in_blocks() {
