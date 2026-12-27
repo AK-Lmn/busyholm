@@ -81,9 +81,12 @@ Each fix has a test that failed first (`wp07_claude.rs`, `wp07_disconnect.rs`, f
 
 6. **A status line that is not the recorded one.** An old `settings.json` that comes back from a backup or a sync can hold our
    wrapper around a line of the user that the record knows nothing about, and a user can type behind our line. Disconnect took
-   all of it out, or put another line in its place (0.1.0 to 0.1.6). It now takes out only a line with exactly the text it wrote
-   for this record. Any other stays, with its entry, and the plan says so; once the user has changed or removed it, disconnect
-   finishes. The text we write has been the same since 0.1.0: if it ever changes, the older one has to stay known.
+   all of it out, or put another line in its place (0.1.0 to 0.1.6). It now takes out only a line whose command is what it
+   writes for this record in this data folder, or whose value has the hash that was recorded when it wrapped the user's line (so
+   a moved data folder is no obstacle). Any other stays, with its entry, and the plan says so and names the saved copy of what
+   the user had; once it no longer carries our tag, disconnect finishes. The text we write has been the same since 0.1.0. If it
+   ever changes, a line without a replaced one still needs the older text: its record can have been made from what was in the
+   file.
 
 Gemini leads rejected: Windows `cmd.exe` quoting (already a documented limitation, not testable here); the `apply` window between the
 last check and the rename (very short since the file is read again right before the rename, and agents write by rename too; no

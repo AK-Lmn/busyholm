@@ -92,8 +92,8 @@ When Busyholm opens for the first time it shows a short setup:
 5. You choose where the island strip sits, and you are done.
 
 You can change any of this later in Settings. Disconnect all takes out what Busyholm added and says so when something has to
-stay, for example its status line when the saved copy of your earlier one is missing or damaged, or when the line was
-edited or came back with an older settings file.
+stay, for example its status line when the saved copy of your earlier one is missing or damaged, or when its command
+was edited or came back with an older settings file.
 
 ## If something goes wrong
 
