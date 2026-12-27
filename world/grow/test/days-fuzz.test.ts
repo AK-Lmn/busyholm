@@ -27,7 +27,7 @@ function mulberry32(a: number): () => number {
   };
 }
 
-test("r5: dayNumber agrees with Date.UTC and round-trips", () => {
+test("dayNumber agrees with Date.UTC and round-trips", () => {
   const rnd = mulberry32(MASTER);
   const int = (n: number) => Math.floor(rnd() * n);
   for (let i = 0; i < ITERS * 10; i++) {
@@ -76,7 +76,7 @@ test("r5: dayNumber agrees with Date.UTC and round-trips", () => {
   }
 });
 
-test("r5: weekday and week rules hold on random days", () => {
+test("weekday and week rules hold on random days", () => {
   const rnd = mulberry32(MASTER ^ 0x9e3779b9);
   const int = (n: number) => Math.floor(rnd() * n);
   assert.equal(isoWeekday(dayNumber("1970-01-01")), 4, "1970-01-01 was a Thursday");
@@ -90,7 +90,7 @@ test("r5: weekday and week rules hold on random days", () => {
   }
 });
 
-test("r5: grow on random cases stays valid, deterministic and monotone", () => {
+test("grow on random cases stays valid, deterministic and monotone", () => {
   for (let i = 0; i < ITERS; i++) {
     const c = genCase(MASTER, i);
     const label = `case ${i} (master ${MASTER})`;

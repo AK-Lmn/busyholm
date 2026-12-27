@@ -1,8 +1,8 @@
 //! Random tests for the timestamp parsers and the history line reader of the Claude
 //! collector. Invented data only, seeded (BH_FUZZ_SEED, BH_FUZZ_ITERS).
 //!
-//! - `parse_iso_ms` must agree with an independent strict reference on every input the
-//!   reference accepts, and must never panic on garbage.
+//! - `parse_iso_ms` must agree with an independent strict reference on every input, and must
+//!   never panic on garbage.
 //! - `epoch_to_ms` must follow its documented unit rule exactly.
 //! - `history::record` must never panic and must stay consistent with `parse_iso_ms`.
 
@@ -157,7 +157,6 @@ fn mutated(rng: &mut Rng, base: &str) -> String {
 #[test]
 fn parse_iso_ms_agrees_with_the_strict_reference() {
     let mut rng = Rng(seed());
-    let mut normalized = 0u64;
     for _ in 0..iters() {
         let base = valid_timestamp(&mut rng);
         let s = if rng.below(2) == 0 { base.clone() } else { mutated(&mut rng, &base) };
@@ -166,17 +165,10 @@ fn parse_iso_ms_agrees_with_the_strict_reference() {
         match (got, want) {
             (Some(g), Some(w)) => assert_eq!(g, w, "seed {:#x} input {s:?}", seed()),
             (None, Some(w)) => panic!("seed {:#x} input {s:?}: refused a valid timestamp (want {w})", seed()),
-            (Some(g), None) => {
-                // Only a day past the end of its month may differ: the same text with day 01 is valid.
-                let day = s.get(8..10).and_then(|p| p.parse::<i64>().ok()).unwrap_or(0);
-                let first = format!("{}01{}", s.get(..8).unwrap_or(""), s.get(10..).unwrap_or(""));
-                assert!((29..=31).contains(&day) && reference(&first).is_some(), "seed {:#x} input {s:?}: accepted what the reference refuses (got {g})", seed());
-                normalized += 1;
-            }
+            (Some(g), None) => panic!("seed {:#x} input {s:?}: accepted what the reference refuses (got {g})", seed()),
             (None, None) => {}
         }
     }
-    eprintln!("parse_iso_ms: {normalized} inputs accepted that the strict reference refuses");
 }
 
 #[test]
