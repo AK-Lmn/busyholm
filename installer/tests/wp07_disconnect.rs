@@ -330,6 +330,149 @@ fn a_status_line_edited_by_a_third_party_keeps_their_edit_and_gets_the_users_com
     assert_eq!(after["statusLine"]["padding"], 1);
 }
 
+/// A restored or edited file can hold our status line around, or together with, something of the user that the record knows
+/// nothing about. Disconnect took that out too, or put another line in its place, without a word (0.1.6 and older).
+#[test]
+fn a_status_line_that_is_not_the_recorded_one_is_left_in_place() {
+    let own = |command: &str| json!({ "model": "m", "statusLine": { "type": "command", "command": command, "padding": 1 } }).to_string();
+    let none = json!({ "model": "m" }).to_string();
+    // what the user had at the first connect, what at the second, and what the file holds after that
+    type Later = fn(first: &[u8], second: &[u8]) -> Vec<u8>;
+    let restored: Later = |first, _| first.to_vec();
+    let typed: Later = |_, second| {
+        let mut v = parse(second);
+        v["statusLine"]["command"] = (v["statusLine"]["command"].as_str().unwrap().to_string() + "; echo typed").into();
+        v.to_string().into_bytes()
+    };
+    for (name, first, second, later) in [
+        ("around a line without a record", own("echo mine"), none.clone(), restored),
+        ("around another line", own("echo mine"), own("echo other"), restored),
+        ("no line restored over one", none.clone(), own("echo other"), restored),
+        ("with text behind it", none.clone(), none.clone(), typed),
+        ("around a line, with text behind it", own("echo mine"), own("echo mine"), typed),
+    ] {
+        let sb = sandbox();
+        sb.write_settings(first.as_bytes());
+        sb.install(&[Component::ClaudeHooks, Component::ClaudeStatusline]);
+        let old = sb.read_settings();
+        sb.disconnect(&[Component::ClaudeStatusline]);
+        let mut v = parse(&sb.read_settings());
+        match parse(second.as_bytes()).get("statusLine") {
+            Some(s) => v["statusLine"] = s.clone(),
+            None => drop(v.as_object_mut().unwrap().remove("statusLine")),
+        }
+        sb.write_settings(v.to_string().as_bytes());
+        sb.install(&[Component::ClaudeStatusline]);
+        let now = later(&old, &sb.read_settings());
+        sb.write_settings(&now);
+
+        let refused = sb.installer().delete_everything().unwrap_err().to_string();
+        assert!(refused.contains("left in place"), "{name}: {refused}");
+        assert_eq!(sb.read_settings(), now, "{name}: Delete everything");
+        let plan = sb.disconnect(&[Component::ClaudeStatusline]);
+        assert_eq!(sb.read_settings(), now, "{name}");
+        let note = plan.notes.iter().find(|n| n.contains("left in place") && n.contains("only your own command")).unwrap_or_else(|| panic!("{name}: {:?}", plan.notes));
+        // It names the copy of the line the user had when they connected, which is still there.
+        let m = sb.manifest();
+        let owned = m.entries.iter().find(|e| e.target == InstallTarget::ClaudeStatusline).unwrap().owned.clone().unwrap();
+        let copy = owned[0].replaced_sha256.as_ref().map(|s| sb.layout.backups_dir().join(format!("{s}.bak")));
+        assert_eq!(copy.is_some(), second != none, "{name}");
+        assert_eq!(note.contains("is saved until then in"), copy.is_some(), "{name}: {note}");
+        if let Some(copy) = copy {
+            assert!(note.contains(copy.to_str().unwrap()), "{name}: {note}");
+            assert_eq!(parse(&std::fs::read(copy).unwrap()), parse(second.as_bytes())["statusLine"], "{name}");
+        }
+
+        // The rest still goes, and the entry stays until the user has settled the line.
+        let plan = sb.disconnect(&[]);
+        assert!(plan.notes.iter().any(|n| n.contains("left in place")), "{name}: {:?}", plan.notes);
+        let left = parse(&sb.read_settings());
+        assert_eq!((left.get("hooks"), &left["statusLine"]), (None, &parse(&now)["statusLine"]), "{name}");
+        assert!(sb.layout.shim_path().exists(), "{name}: the line still needs it");
+        sb.write_settings(own("echo settled").as_bytes());
+        sb.disconnect(&[]);
+        assert_eq!(sb.read_settings(), own("echo settled").as_bytes(), "{name}");
+        assert!(sb.manifest().entries.is_empty(), "{name}");
+    }
+}
+
+/// The same for a hook: words that the user added to its command are theirs. "Delete everything" took them out without a word.
+#[test]
+fn a_hook_with_words_of_the_user_is_left_in_place() {
+    type Edit = fn(&mut Value);
+    let args: Edit = |h| h["args"].as_array_mut().unwrap().push("--mine".into());
+    let wrapped: Edit = |h| {
+        let shim = std::mem::replace(&mut h["command"], "/users/own/wrap.sh".into());
+        h["args"].as_array_mut().unwrap().insert(0, shim);
+    };
+    let typed: Edit = |h| h["command"] = (h["command"].as_str().unwrap().to_string() + "; echo typed").into();
+    for (name, part, edit) in [("an argument", Component::ClaudeHooks, args), ("a wrapper", Component::ClaudeHooks, wrapped), ("text behind", Component::CodexHooks, typed)] {
+        for original in [None, Some(r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo other"}]}]}}"#)] {
+            let sb = sandbox();
+            let path = sb.layout.path_of(part);
+            if let Some(text) = original {
+                std::fs::write(&path, text).unwrap();
+            }
+            sb.install(&[part]);
+            let tag = tag_of(&sb);
+            let mut v = parse(&std::fs::read(&path).unwrap());
+            let ours = v["hooks"]["Stop"].as_array().unwrap().len() - 1;
+            edit(&mut v["hooks"]["Stop"][ours]["hooks"][0]);
+            // A changed timeout is no word of theirs: this hook goes, as before.
+            v["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] = 9.into();
+            let edited = v["hooks"]["Stop"].clone();
+            std::fs::write(&path, v.to_string()).unwrap();
+
+            let refused = sb.installer().delete_everything().unwrap_err().to_string();
+            assert!(refused.contains("hooks for Stop differs") && refused.contains("only your own command"), "{name}: {refused}");
+            assert_eq!(parse(&std::fs::read(&path).unwrap()), v, "{name}: Delete everything");
+
+            let plan = sb.disconnect(&[]);
+            assert!(plan.notes.iter().any(|n| n.contains("hooks for Stop differs")), "{name}: {:?}", plan.notes);
+            assert!(plan.notes.iter().any(|n| n.contains("will remove") && n.contains("SessionStart") && !n.contains("Stop")), "{name}: {:?}", plan.notes);
+            assert_eq!(parse(&std::fs::read(&path).unwrap()), json!({ "hooks": { "Stop": edited } }), "{name}: only the changed one stays");
+            assert!(sb.layout.shim_path().exists(), "{name}: it still needs the helper");
+            // Again: nothing new to take, and the reason once more.
+            assert!(sb.disconnect(&[]).notes.iter().any(|n| n.contains("Stop")), "{name}");
+
+            v["hooks"] = json!({ "Stop": edited });
+            v["hooks"]["Stop"][ours]["hooks"][0] = json!({ "type": "command", "command": "echo typed" });
+            std::fs::write(&path, v.to_string()).unwrap();
+            assert_eq!(count_ours(&v, &tag), 0);
+            sb.installer().delete_everything().unwrap();
+            assert_eq!(parse(&std::fs::read(&path).unwrap()), v, "{name}");
+        }
+    }
+}
+
+/// `BUSYHOLM_DATA_DIR` can name a folder that was moved, with the record and the saved line in it. Our line in the settings
+/// still names the old folder.
+#[test]
+fn a_moved_data_folder_does_not_stop_a_disconnect() {
+    let original = fixture("ok-statusline-with-refresh");
+    for typed in [true, false] {
+        let mut sb = sandbox();
+        sb.write_settings(&original);
+        sb.install(&[Component::ClaudeHooks, Component::ClaudeStatusline]);
+        let moved = sb.tmp.path().join("moved");
+        std::fs::rename(&sb.layout.data_dir, &moved).unwrap();
+        sb.layout.data_dir = moved;
+        if !typed {
+            sb.disconnect(&[]);
+            assert_eq!(sb.read_settings(), original);
+            assert!(sb.manifest().entries.is_empty());
+            continue;
+        }
+        // Text of the user behind it is still theirs.
+        let mut v = parse(&sb.read_settings());
+        v["statusLine"]["command"] = (v["statusLine"]["command"].as_str().unwrap().to_string() + "; echo typed").into();
+        sb.write_settings(v.to_string().as_bytes());
+        sb.disconnect(&[]);
+        let after = parse(&sb.read_settings());
+        assert_eq!((after.get("hooks"), &after["statusLine"]), (None, &v["statusLine"]));
+    }
+}
+
 #[test]
 fn a_missing_saved_status_line_does_not_block_the_other_disconnects() {
     let sb = sandbox();

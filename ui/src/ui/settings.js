@@ -520,7 +520,7 @@ async function startPartFlow(part, row, button) {
   const preview = r.preview;
   const noop = !!preview.noop && !(preview.files || []).length;
   const body = [
-    h("p.dialog-text", { text: noop ? "Nothing needs to change." : "These are the exact changes. Nothing is written until you choose " + verb + "." }),
+    h("p.dialog-text", { text: noop ? (disconnecting ? "Nothing will be removed." : "Nothing needs to change.") : "These are the exact changes. Nothing is written until you choose " + verb + "." }),
     previewFiles(preview),
     (preview.notes || []).map((t) => h("p.file-note", { text: t })),
   ];
