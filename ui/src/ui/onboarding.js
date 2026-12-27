@@ -320,7 +320,7 @@ core.onConnectStatus((s) => {
   const s = await core.getSettings();
   if (s) settings = s;
   applyAppearance(settings, core.boot().os);
-  $("ob-backfill").checked = settings.privacy.history_backfill;
+  $("ob-backfill").checked = !!settings.privacy?.history_backfill;
   renderParts();
   syncStrip();
   show(q.get("step") && steps().includes(q.get("step")) ? q.get("step") : "welcome", false);

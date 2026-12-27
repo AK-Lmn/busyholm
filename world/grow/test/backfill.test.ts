@@ -92,7 +92,7 @@ test("an old island keeps every building, its look and its day when a history is
   let changed = 0;
   for (let i = 0; i < 400; i++) {
     const c = genCase(0x1ed, i);
-    const today = dayString(Math.max(dayNumber(c.ledger.founded_day), ...Object.keys(c.ledger.days).map(dayNumber), ...c.choices.log.map((e) => dayNumber(e.day))) + 1);
+    const today = dayString(Math.max(dayNumber(c.ledger.hooks_first_connected_day ?? c.ledger.founded_day), dayNumber(c.ledger.founded_day), ...Object.keys(c.ledger.days).map(dayNumber), ...c.choices.log.map((e) => dayNumber(e.day))) + 1);
     const old = { ...clone(c.ledger), backfill: null };
     const counts = { ...big, turns: 12, working_seconds: 9000, sessions: 2 };
     const imported: Ledger = { ...old, backfill: { imported_at: dayNumber(today) * 86_400_000 + 43_200_000, days: { "2020-01-01": { claude: counts }, "2020-01-02": { codex: counts }, "2020-01-03": { claude: counts } } } };

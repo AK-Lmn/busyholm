@@ -41,7 +41,7 @@ impl Tally {
     /// For the `DAYS` days before `until`. None when that is not a day.
     pub fn new(calendar:Arc<dyn Calendar>,until:&str)->Option<Self> {
         let end:Date=until.parse().ok()?;let start=end.checked_sub(DAYS.days()).ok()?;
-        let ms=|d:Date|d.to_zoned(TimeZone::UTC).ok().and_then(|z|u64::try_from(z.timestamp().as_millisecond()).ok());
+        let ms=|d:Date|d.to_zoned_datetime(TimeZone::UTC).ok().and_then(|z|u64::try_from(z.timestamp().as_millisecond()).ok());
         Some(Self{counts:LedgerStore::new(0,0,calendar.clone()),calendar,from:start.to_string(),until:end.to_string(),
             // Wide enough for every time zone; the day itself decides below.
             from_ms:ms(start)?.saturating_sub(DAY_MS),until_ms:ms(end)?+DAY_MS,work:BTreeMap::new(),ended:HashSet::new(),began:HashSet::new()})
