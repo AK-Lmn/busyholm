@@ -321,7 +321,8 @@ function Start-App([string]$tag, [string[]]$extra = @(), [int]$exitAfter = 90) {
   $env:BUSYHOLM_NO_ONBOARDING = '1'
   $argList = @('--data-dir', (Q $data), '--mock-collector', (Q $Fixtures), '--mock-static', '--test-freeze', '--exit-after', "$exitAfter") + $extra
   if (-not ($extra -contains '--mock-fixture')) { $argList += @('--strip-page', 'placeholder/strip.html', '--test-fixed-rect') }
-  $p = Start-Process -FilePath $Binary -ArgumentList ($argList -join ' ') -PassThru `
+  # A debug build is a console program: without -NoNewWindow its own console would come to the front.
+  $p = Start-Process -FilePath $Binary -ArgumentList ($argList -join ' ') -PassThru -NoNewWindow `
         -RedirectStandardOutput (Join-Path $OutDir "$tag.stdout") -RedirectStandardError (Join-Path $OutDir "$tag.stderr")
   return @{ Proc = $p; Pid = [uint32]$p.Id; Log = $log; Tag = $tag }
 }
