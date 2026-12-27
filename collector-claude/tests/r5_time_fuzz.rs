@@ -167,18 +167,16 @@ fn parse_iso_ms_agrees_with_the_strict_reference() {
             (Some(g), Some(w)) => assert_eq!(g, w, "seed {:#x} input {s:?}", seed()),
             (None, Some(w)) => panic!("seed {:#x} input {s:?}: refused a valid timestamp (want {w})", seed()),
             (Some(g), None) => {
-                // The one known deliberate difference: a civil-impossible day within 1..=31
-                // normalises forward instead of being refused. Count it; anything else is a bug.
-                let b = s.as_bytes();
-                let day_ok = s.get(8..10).and_then(|p| p.parse::<i64>().ok()).map_or(false, |d| (1..=31).contains(&d));
-                let month_ok = s.get(5..7).and_then(|p| p.parse::<i64>().ok()).map_or(false, |m| (1..=12).contains(&m));
-                assert!(b.len() >= 20 && day_ok && month_ok, "seed {:#x} input {s:?}: accepted what the reference refuses (got {g})", seed());
+                // Only a day past the end of its month may differ: the same text with day 01 is valid.
+                let day = s.get(8..10).and_then(|p| p.parse::<i64>().ok()).unwrap_or(0);
+                let first = format!("{}01{}", s.get(..8).unwrap_or(""), s.get(10..).unwrap_or(""));
+                assert!((29..=31).contains(&day) && reference(&first).is_some(), "seed {:#x} input {s:?}: accepted what the reference refuses (got {g})", seed());
                 normalized += 1;
             }
             (None, None) => {}
         }
     }
-    eprintln!("parse_iso_ms: {normalized} civil-impossible dates normalised (documented gap)");
+    eprintln!("parse_iso_ms: {normalized} inputs accepted that the strict reference refuses");
 }
 
 #[test]
