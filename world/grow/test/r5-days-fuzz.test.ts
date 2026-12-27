@@ -43,12 +43,36 @@ test("r5: dayNumber agrees with Date.UTC and round-trips", () => {
     const n = -200000 + int(400001);
     assert.equal(dayNumber(dayString(n)), n, `round-trip day number ${n}`);
   }
-  // The documented normalisation of an impossible date.
-  assert.equal(dayNumber("2026-02-30"), dayNumber("2026-03-02"));
-  assert.equal(dayNumber("2024-02-30"), dayNumber("2024-03-01")); // a leap year
-  // Malformed strings throw.
-  for (const bad of ["", "2026-1-1", "2026-13-01", "abc", "2026-02-30x", " 2026-01-01"]) {
-    assert.throws(() => dayNumber(bad), /not a day/);
+  // Shape-valid but impossible dates are normalised the way the civil algorithm counts them,
+  // checked against an independent Date.UTC reference.
+  const impossible: Array<[string, number, number, number]> = [
+    ["2026-02-30", 2026, 3, 2],
+    ["2024-02-30", 2024, 3, 1], // a leap year
+    ["2026-02-29", 2026, 3, 1], // 2026 is not a leap year
+    ["2024-02-29", 2024, 2, 29], // 2024 is
+    ["2026-04-31", 2026, 5, 1],
+    ["2026-12-31", 2026, 12, 31],
+  ];
+  for (const [s, y, m, d] of impossible) {
+    assert.equal(dayNumber(s), Date.UTC(y, m - 1, d) / 86400000, `dayNumber(${s})`);
+  }
+  // Strings outside the contract shape (convention 9: month 01 to 12, day 01 to 31) throw.
+  for (const bad of [
+    "",
+    "2026-1-1",
+    "2026-01-1",
+    "26-01-01",
+    "2026-013-01",
+    "2026-00-10",
+    "2026-13-01",
+    "2026-01-00",
+    "2026-01-32",
+    "abc",
+    "2026-02-30x",
+    " 2026-01-01",
+    "2026-01-01 ",
+  ]) {
+    assert.throws(() => dayNumber(bad), /not a day/, `expected ${JSON.stringify(bad)} to throw`);
   }
 });
 
