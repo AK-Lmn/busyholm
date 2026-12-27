@@ -1069,7 +1069,10 @@ impl Installer {
                     }
                     if !c.left_events.is_empty() {
                         kept.push(e.id.clone());
-                        kept_notes.push(format!("the command of the Busyholm hooks for {} differs from what Busyholm would write now, because it was edited, an older copy came back or Busyholm's folder moved, so they were left in place. Your own command may be inside: put only your own command there, or remove the hook if nothing in it is yours, then disconnect again.", c.left_events.join(", ")));
+                        // Claude hooks carry Busyholm's args beside the command, so a wrapper that keeps them
+                        // has not finished what the sentence asks; Codex hooks are one shell line (no args).
+                        let args = if e.target == InstallTarget::ClaudeHooks { " with none of Busyholm's args" } else { "" };
+                        kept_notes.push(format!("the command of the Busyholm hooks for {} differs from what Busyholm would write now, because it was edited, an older copy came back or Busyholm's folder moved, so they were left in place. Your own command may be inside: put only your own command there{args}, or remove the hook if nothing in it is yours, then disconnect again.", c.left_events.join(", ")));
                     }
                     all.removed += c.removed;
                     all.edits.extend(c.edits);

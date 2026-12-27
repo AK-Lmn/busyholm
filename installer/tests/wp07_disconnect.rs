@@ -428,7 +428,9 @@ fn a_hook_with_words_of_the_user_is_left_in_place() {
             assert_eq!(parse(&std::fs::read(&path).unwrap()), v, "{name}: Delete everything");
 
             let plan = sb.disconnect(&[]);
-            assert!(plan.notes.iter().any(|n| n.contains("hooks for Stop differs")), "{name}: {:?}", plan.notes);
+            let note = plan.notes.iter().find(|n| n.contains("hooks for Stop differs")).unwrap_or_else(|| panic!("{name}: {:?}", plan.notes));
+            // Claude hooks carry Busyholm's args beside the command, so the advice names them; Codex hooks are one line.
+            assert_eq!(note.contains("with none of Busyholm's args"), part == Component::ClaudeHooks, "{name}: {note}");
             assert!(plan.notes.iter().any(|n| n.contains("will remove") && n.contains("SessionStart") && !n.contains("Stop")), "{name}: {:?}", plan.notes);
             assert_eq!(parse(&std::fs::read(&path).unwrap()), json!({ "hooks": { "Stop": edited } }), "{name}: only the changed one stays");
             assert!(sb.layout.shim_path().exists(), "{name}: it still needs the helper");
