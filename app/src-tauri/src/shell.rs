@@ -609,8 +609,11 @@ impl Core {
         if let Some(m) = self.strip.lock().unwrap().monitor.clone() {
             return Some(m);
         }
+        // Without a strip (switched off since the start) the display named in the settings still counts.
+        let s = self.settings();
+        let named = match &s.strip.display { StripDisplay::Named { name } => Some(name.as_str()), _ => None };
         let ms = monitors(&self.app);
-        geometry::pick_monitor(&ms, None, OS).map(|i| ms[i].clone())
+        geometry::pick_monitor(&ms, named, OS).map(|i| ms[i].clone())
     }
 
     /// Main thread. Ambient mode on demand (SPEC 6.4; manual by default per Revision 1).

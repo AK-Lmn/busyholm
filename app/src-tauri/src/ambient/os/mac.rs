@@ -40,7 +40,8 @@ pub fn display_assertions() -> Option<Vec<Held>> {
         if IOPMCopyAssertionsByProcess(&mut dict) != 0 {
             return None;
         }
-        // Success without a dictionary: no process holds any assertion.
+        // Success without a dictionary: in most cases no process holds any assertion. macOS can also say
+        // this when it got no answer itself; the two look the same from here.
         if dict.is_null() {
             return Some(out);
         }
