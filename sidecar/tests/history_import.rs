@@ -225,7 +225,13 @@ fn the_counts_are_saved_once_and_nothing_else_of_the_logs_is_kept() {
     let noon = 1_791_806_400_000; // 2026-10-12
     let clock = Arc::new(FakeClock::new(noon));
     let today = collector::ledger::LocalCalendar.day(clock.now_ms());
-    let said = service(&data, clock.clone(), |s| s.history(days.clone()).unwrap());
+    let said = service(&data, clock.clone(), |s| {
+        s.history(days.clone()).unwrap();
+        // On disk at once, not when the app quits or the next flush is due.
+        let saved = || fs::read_to_string(data.join("ledger.json")).is_ok_and(|l| l.contains("imported_at"));
+        for _ in 0..500 { if saved() { break; } std::thread::sleep(std::time::Duration::from_millis(10)); }
+        assert!(saved(), "still not saved after five seconds");
+    });
     let first = ledger(&data);
     first.validate().unwrap();
     let import = first.backfill.clone().unwrap();
