@@ -208,7 +208,7 @@ fn a_same_id_at_two_times_counts_once_on_the_first_read_day() {
     // here because the import's file order is what keeps real data safe (Codex rollout
     // names sort by creation time; Claude copies are verbatim lines).
     let cal = Arc::new(FixedCalendar(0));
-    let mut tally = Tally::new(cal, UNTIL).unwrap();
+    let mut tally = Tally::new(cal.clone(), UNTIL).unwrap();
     let mut first = Thread::new(Tool::Codex, true);
     let mut second = Thread::new(Tool::Codex, true);
     let early = BASE - 10 * DAY_MS;
