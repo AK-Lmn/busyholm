@@ -8,6 +8,7 @@ import type { Choices, Ledger, Moment, Settings, Snapshot, World } from '../../.
 import { grow } from '../../../grow/src/index.ts';
 import { demoTimeline, BASE_DATE } from './demo.ts';
 import { connectSnapshots } from './snapshot-bootstrap.ts';
+import { agentAt } from './agent-at.ts';
 
 /** WP-02 world inputs: the page derives the World itself (the core is Rust and cannot run grow()). */
 interface WorldInputs {
@@ -78,11 +79,10 @@ export function startPage(surface: 'strip' | 'ambient'): { r: Renderer; now: () 
     skyMode: settings?.sky?.mode ?? 'usage_and_clock',
     species: settings?.agents?.species ?? {},
     date: demo ? () => new Date(BASE_DATE + virt) : undefined,
-    // This page does not handle resident or bell clicks yet, so it does not claim them: a published rect makes the
-    // shell take clicks meant for the windows under the strip.
-    onHitRects: surface === 'strip'
-      ? (msg) => void invoke('bh_hit_rects', { msg: { ...msg, rects: msg.rects.filter((r) => r.kind !== 'resident' && r.kind !== 'bell') } })
-      : undefined,
+    // A published rect makes the shell take clicks meant for the windows under the strip, so only what a click does
+    // something with is claimed: the bell and the residents that wait at it.
+    clickable: boot?.os === 'macos' ? 'alerts' : 'none',
+    onHitRects: surface === 'strip' ? (msg) => void invoke('bh_hit_rects', { msg }) : undefined,
     extraHitBoxes: fixed ? () => [{ x: width / 2 - 20, y: height - 64, w: 40, h: 40, kind: 'other' }] : undefined,
   };
   const r = createRenderer(opts);
@@ -106,6 +106,14 @@ export function startPage(surface: 'strip' | 'ambient'): { r: Renderer; now: () 
         ...appliedCounts,
       } });
     }, 2000);
+  }
+
+  if (tauri && surface === 'strip') {
+    canvas.style.cursor = 'pointer'; // the page only gets the mouse over a published rect
+    canvas.addEventListener('click', (e) => {
+      const agent = agentAt(r.lastHitRects(), r.waiting(), e.clientX, e.clientY);
+      if (agent) void invoke('bh_go_to_agent', { agent });
+    });
   }
 
   if (tauri) {

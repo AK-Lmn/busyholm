@@ -86,10 +86,50 @@ fn deliver(app: &AppHandle, notices: Vec<Notice>) {
         if looking {
             continue;
         }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        core(app).apps.noticed(&n.title, &n.agent, now);
         if let Err(e) = app.notification().builder().title(&n.title).body(&n.body).show() {
             log("notification_error", json!({ "error": e.to_string() }));
+            continue;
         }
+        #[cfg(target_os = "macos")]
+        listen_for_clicks(app);
     }
+}
+
+/// A click on a notice goes to the agent it is about. The notification library is ready for this shortly after it
+/// has shown its first notice, on a thread of its own.
+#[cfg(target_os = "macos")]
+fn listen_for_clicks(app: &AppHandle) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LISTENING: AtomicBool = AtomicBool::new(false);
+    static TRYING: AtomicBool = AtomicBool::new(false);
+    if LISTENING.load(Ordering::SeqCst) || TRYING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for wait in [200u64, 800, 3000] {
+            std::thread::sleep(Duration::from_millis(wait));
+            if LISTENING.load(Ordering::SeqCst) {
+                break;
+            }
+            let h = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let target = h.clone();
+                let on = crate::platform::on_notice_click(std::sync::Arc::new(move |title, delivered| {
+                    let c = core(&target);
+                    let found = c.apps.agent_of_notice(&title, delivered).is_some_and(|agent| c.go_to_agent(&agent));
+                    if !found {
+                        c.open_surface("details");
+                    }
+                }));
+                LISTENING.store(on, Ordering::SeqCst);
+            });
+        }
+        log("notice_clicks", json!({ "on": LISTENING.load(Ordering::SeqCst) }));
+        TRYING.store(false, Ordering::SeqCst);
+    });
 }
 
 /// SPEC 4.3: the tray turns to a flag with a count while an agent needs you.

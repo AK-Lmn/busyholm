@@ -195,6 +195,18 @@ export async function close() {
   if (r.noCore && typeof window !== "undefined") window.dispatchEvent(new CustomEvent("bh-demo-close"));
 }
 
+/** Agent id to the name of the app it runs in ("Terminal"), for the agents that can be reached. */
+export async function agentApps() {
+  const r = await call("bh_agent_apps");
+  return r.ok && r.value && typeof r.value === "object" ? r.value : {};
+}
+
+/** Bring the app forward that an agent runs in. False when it cannot be found any more. */
+export async function goToAgent(agent) {
+  const r = await call("bh_go_to_agent", { agent });
+  return r.ok && r.value === true;
+}
+
 // Hook connections (WP-11 commands, implemented in app/src-tauri/src/connect.rs).
 // Parts: "claude_hooks", "claude_statusline", "codex_hooks", "opencode_plugin".
 

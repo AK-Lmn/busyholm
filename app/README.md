@@ -9,6 +9,7 @@ The core process of Busyholm: the strip, ambient, popover, settings and details 
 | `src-tauri/` | The Rust crate `busyholm-app` (its own cargo workspace, so the root workspace never needs WebKit). |
 | `src-tauri/src/geometry.rs` | Pure strip placement: which display, where the strip goes (SPEC 6.3, 6.5). |
 | `src-tauri/src/clickthrough.rs` | Pure click-through and hover-fade state machine driven by the cursor poll and HitRects. |
+| `src-tauri/src/agent_apps.rs` | Which app each agent runs in, in memory only, for the way from an alert to the agent (see "From an alert to the agent"). |
 | `src-tauri/src/hub.rs` | Collector trait, supervision with backoff, Snapshot coalescing (at most 4 per second), Moment relay. |
 | `src-tauri/src/mock.rs` | Mock collector that replays the contract fixtures until WP-03 is wired in. |
 | `src-tauri/src/settings.rs` | Settings v1 store in the app data folder (atomic writes; the core is the only writer). |
@@ -58,7 +59,7 @@ Before any page script runs, the core sets `window.__BUSYHOLM_BOOT__`:
 | `bh:moment` | Moment v1 | Immediately, never coalesced. |
 | `bh:settings` | Settings v1 | After any settings change. |
 | `bh:world-inputs` | `{ seed, ledger: Ledger v1, choices: Choices v1 }` | When the collector hands over a ledger (its output, or its periodic rewrite of `ledger.json`, checked every 30 s) or `choices.json` changes. Coalesced (bursts within 250 ms become one event) and never repeated when nothing changed. |
-| `bh:strip-fade` | `{ on: bool }` | Strip only. Hover-fade (SPEC 6.3): `on` means fade the scenery to 20%; the core keeps the strip click-through until `on: false`. |
+| `bh:strip-fade` | `{ on: bool }` | Strip only. Hover-fade (SPEC 6.3): `on` means fade the scenery to 20%, `off` comes when the cursor leaves the strip or reaches a HitRect: over the bell or whoever waits, the strip never stays faded and takes the click. |
 | `bh:visibility` | `{ visible: bool, reason: "shown" \| "hidden" \| "fullscreen" \| "ambient" \| "occluded" }` | Strip. Render at 0 fps while `visible` is false (SPEC 6.6). |
 | `bh:strip-geometry` | `{ w, h, scale }` | Strip only, after a display, Dock, taskbar or scale change. Re-rasterise the atlas when `scale` changes (SPEC 6.5). |
 
@@ -75,6 +76,8 @@ Before any page script runs, the core sets `window.__BUSYHOLM_BOOT__`:
 | `bh_set_settings` | `{ settings: Settings v1, base?: Settings v1 }` | Settings v1 or an error string | Send the copy edited as `base` so unrelated tray and window changes survive. Without it the whole object is replaced. The core validates, writes atomically and broadcasts `bh:settings`. |
 | `bh_open` | `{ surface: "details" \| "settings" \| "popover" \| "ambient" }` | nothing | |
 | `bh_close` | none | nothing | Closes the calling window (popover, settings, details, ambient). |
+| `bh_agent_apps` | none | `{ [agent id]: app name }` | The agents that can be reached and the name of the app they run in. Empty on Windows and Linux. |
+| `bh_go_to_agent` | `{ agent }` | bool | Brings that app forward. `false` when it is not known or has quit; asked from the strip, the details window then opens instead. |
 | `bh_page_event` | `{ name }` | nothing | Diagnostics for the acceptance tests: one of `resident_click`, `card_open`, `card_close`, `ambient_input`. The core writes it to the test log (when one is set) and ignores other names. |
 
 WP-11 commands (implemented in `src/shell/wp11_glue.rs` over `src/connect.rs`, `src/notify.rs`, `src/onboarding.rs`; each checks the calling window's label):
@@ -95,7 +98,19 @@ The core also sends OS notifications itself (needs you, a reminder after 5 minut
 
 Errors: a command that fails rejects its promise with the error string (Tauri's behaviour), so wrap calls in `try`/`catch`; `pages/bridge.js` does this for you.
 
-Click-through is decided by the core, not the page: the core polls the cursor (30 Hz within 48 px of the strip, 4 Hz otherwise, not at all while hidden) and makes the window clickable only while the cursor is inside one of the page's HitRects. While the window is clickable the page receives ordinary mouse events, so hover and click handling stay in the page.
+Click-through is decided by the core, not the page: the core polls the cursor (30 Hz within 48 px of the strip, otherwise 4 Hz, or 10 Hz while there is a HitRect, and not at all while hidden) and makes the window clickable only while the cursor is inside one of the page's HitRects. While the window is clickable the page receives ordinary mouse events, so hover and click handling stay in the page.
+
+## From an alert to the agent
+
+macOS only. A click on the bell (whoever waits longest), on a waiting resident, on a notice, or on the arrow of a row in the popover or the details window (there also Enter) brings the agent's app forward.
+
+- `busyholm-hook` sends two headers with each hook: the id of the process that ran it, and `__CFBundleIdentifier`, which macOS sets for every program started from an app. `platform::agent_app` walks up from that process to the nearest app with a Dock icon. Where there is none above it (a tmux server belongs to no app) the identifier decides, so inside tmux it is the app in which the tmux server was first started.
+- The very process comes forward, also when two copies of an app run. Busyholm only sends requests to a process that runs, so a click can never start a program: an app that has quit is forgotten and its arrow disappears. The price is that a window in the Dock stays there: its app becomes the active one, and one click in the Dock brings the window back.
+- A notice is matched by its title and the time macOS delivered it, since titles repeat. If that fits no agent or two, the details window opens.
+- No permission is needed. Choosing the exact tab would need the right to control the terminal, which also lets a program read what is on its screen, so Busyholm does not ask for it.
+- The process id, the identifier and the app name stay in memory. Pages get the name only, the test log only whether an app was found. After a restart of Busyholm an agent can be reached again after its next hook.
+- The strip publishes HitRects only for the bell and the waiting residents; everything else stays click-through. On Windows and Linux it publishes none.
+- The notification plugin's own click tracking is not used: it asks twice a second about every notice that has not been cleared. `platform::on_notice_click` listens in on the delegate the plugin's library installs instead.
 
 ## Which agent folders are used
 

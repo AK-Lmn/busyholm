@@ -75,6 +75,9 @@ Path: `<app data folder>/runtime.json`. The folder is SPEC 6.8: `~/Library/Appli
   `Content-Type: application/json` exactly (no charset parameter), `X-Busyholm-Token: <token>`, no `Origin` header, body at most
   256 KiB, and exactly ONE `X-Busyholm-Agent: claude|codex|gemini|...` header. The body is the allowlisted hook JSON
   (`collector-claude/SHIM_ALLOWLIST.md`, plus `turn_id`, `timestamp`, `host` for Codex).
+* Optional, from the macOS shim: `X-Busyholm-Parent: <process id>` and `X-Busyholm-App: <bundle identifier>`, which say where
+  the agent runs. For an accepted hook they go to `ServiceConfig::origins` with the instance ids, before the events are queued
+  and before the reply, while that process still runs. They never become part of an event, and nothing stores them.
 * Replies: 204 accepted; 400 unsupported agent, unmapped body, repeated agent header or adapter failure; 403 Origin, wrong
   Host or wrong token; 404 wrong path; 405 not POST; 413 too large; 415 wrong content type; 503 queue full. The shim ignores the
   status and never retries.

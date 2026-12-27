@@ -5,11 +5,12 @@ import * as core from "./core.js";
 import * as M from "./model.js";
 import { h, fill, applyAppearance } from "./dom.js";
 import { icon } from "./icons.js";
-import { makeClock, refreshWhileVisible, loadPortraits, hydratePortraits, agentRow, limitItem, coverageRow, computeProgress, holmBlock } from "./views.js";
+import { makeClock, refreshWhileVisible, loadPortraits, hydratePortraits, agentRow, makeApps, limitItem, coverageRow, computeProgress, holmBlock } from "./views.js";
 
 const $ = (id) => document.getElementById(id);
 const MAX_ROWS = 4;
 const clock = makeClock();
+const apps = makeApps(() => render());
 const q = new URLSearchParams(location.search);
 if (q.get("glass") === "1" || window.__BH_GLASS__ === true) document.documentElement.classList.add("glass");
 if (q.get("wallpaper") === "1") document.documentElement.classList.add("wallpaper", "glass");
@@ -60,7 +61,7 @@ function render() {
     // one click away in the details window.
     const cap = Math.max(MAX_ROWS, sorted.filter((a) => a.state === "needs_you").length);
     const shown = sorted.length > cap + 1 ? sorted.slice(0, cap) : sorted;
-    const rows = shown.map((a) => agentRow(a, { settings, counts, now, helpers: M.helpersOf(agents, a.id).length }));
+    const rows = shown.map((a) => agentRow(a, { settings, counts, now, helpers: M.helpersOf(agents, a.id).length, apps }));
     const rest = sorted.length - shown.length;
     if (rest > 0) {
       rows.push(
@@ -71,7 +72,12 @@ function render() {
         ),
       );
     }
+    // A new snapshot rebuilds the rows; the keyboard stays on the same agent's button.
+    const row = document.activeElement && document.activeElement.classList.contains("go-btn") ? document.activeElement.closest(".agent-row") : null;
     fill(list, rows);
+    const again = row && rows.find((r) => r.dataset.agent === row.dataset.agent);
+    const button = again && again.querySelector(".go-btn");
+    if (button) button.focus();
   }
   hydratePortraits(list, 40);
 
@@ -132,6 +138,7 @@ function applySnapshot(s) {
   snapshot = s;
   clock.update(s);
   render();
+  apps.refresh();
 }
 
 async function refreshProgress() {

@@ -4,7 +4,7 @@
 import { h, fill } from "./dom.js";
 import { icon, iconFor } from "./icons.js";
 import * as M from "./model.js";
-import { boot, hasCore } from "./core.js";
+import { boot, hasCore, agentApps, goToAgent } from "./core.js";
 
 // ---------------------------------------------------------------------------------------------
 // Clock: fixtures and demo snapshots carry their own time; live snapshots use the wall clock.
@@ -85,7 +85,7 @@ export function token(agent, settings, info) {
 }
 
 /**
- * One agent row. ctx: { settings, counts, now, helpers }. The accessible name reads as one
+ * One agent row. ctx: { settings, counts, now, helpers, apps }. The accessible name reads as one
  * sentence: "Claude Code 2, beaver with a blue scarf: needs your permission, for 4 minutes".
  */
 export function agentRow(agent, ctx) {
@@ -125,7 +125,32 @@ export function agentRow(agent, ctx) {
   );
   // The visible parts are summarised by the sr-only sentence; hide them from assistive tech.
   for (const c of row.children) if (!c.classList.contains("sr-only")) c.setAttribute("aria-hidden", "true");
+  const app = ctx.apps && ctx.apps.names[agent.id];
+  if (app) {
+    const label = "Go to " + app;
+    row.append(h("button.go-btn", { type: "button", title: label, "aria-label": label + ", " + names.primary, onclick: () => ctx.apps.go(agent.id) }, icon("external")));
+  }
   return row;
+}
+
+/**
+ * The apps the agents run in, for a page that lists agents. `refresh` asks again and calls `changed` when a name is
+ * new or gone; `go` brings one forward.
+ */
+export function makeApps(changed) {
+  const apps = {
+    names: {},
+    async refresh() {
+      const names = await agentApps();
+      const same = JSON.stringify(Object.entries(names).sort()) === JSON.stringify(Object.entries(apps.names).sort());
+      apps.names = names;
+      if (!same) changed();
+    },
+    async go(agent) {
+      if (apps.names[agent] && !(await goToAgent(agent))) await apps.refresh();
+    },
+  };
+  return apps;
 }
 
 // ---------------------------------------------------------------------------------------------

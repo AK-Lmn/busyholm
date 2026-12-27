@@ -28,19 +28,21 @@ fn status_of(head: &[u8]) -> Option<u16> {
     line.split_whitespace().nth(1)?.parse().ok()
 }
 
-/// POST `body` to `/e/<secret>`. Returns the status code when a reply line arrived in time.
-pub fn post(rt: &Runtime, agent: &str, body: &[u8], deadline: Instant) -> io::Result<u16> {
+/// POST `body` to `/e/<secret>`. `origin` holds complete extra header lines (`origin::headers`), or nothing.
+/// Returns the status code when a reply line arrived in time.
+pub fn post(rt: &Runtime, agent: &str, origin: &str, body: &[u8], deadline: Instant) -> io::Result<u16> {
     let addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, rt.port));
     let mut stream = TcpStream::connect_timeout(&addr, left(deadline)?.min(Duration::from_millis(400)))?;
     let _ = stream.set_nodelay(true);
     let head = format!(
-        "POST /e/{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\n{}: {}\r\n{}: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST /e/{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\n{}: {}\r\n{}: {}\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n",
         rt.secret,
         rt.port,
         TOKEN_HEADER,
         rt.token,
         AGENT_HEADER,
         agent,
+        origin,
         body.len()
     );
     stream.set_write_timeout(Some(left(deadline)?))?;

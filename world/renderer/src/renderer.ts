@@ -75,6 +75,7 @@ export function createRenderer(opts: RendererOptions): Renderer {
       ? new HitRectsPublisher({ wallNow: () => date().getTime(), send: (m) => opts.onHitRects?.(m) })
       : null;
 
+  const clickable = opts.clickable ?? 'all';
   const log: DebugFrame[] = [];
   let lastSig = '';
   let frameNo = 0;
@@ -90,9 +91,9 @@ export function createRenderer(opts: RendererOptions): Renderer {
       const [x0, y0] = toCss(xf, r.x, GROUND_Y + r.dy - h - 4, dl.camX);
       const box = { x: x0 - half * xf.s, y: y0, w: half * 2 * xf.s, h: (h + 6) * xf.s };
       byId.set(r.id, box);
-      boxes.push({ ...box, kind: 'resident', agent: r.id, priority: r.intent === 'alert' ? 1 : 2 });
+      if (clickable === 'all' || (clickable === 'alerts' && r.intent === 'alert')) boxes.push({ ...box, kind: 'resident', agent: r.id, priority: r.intent === 'alert' ? 1 : 2 });
     }
-    if (dl.flag.raised && dl.bellVisible) {
+    if (dl.flag.raised && dl.bellVisible && clickable !== 'none') {
       const b = dl.layout.bell;
       const pts = STRUCTURES[b.kind]!.points(b.stage);
       const fx = b.x + (pts.flag?.[0] ?? 1);

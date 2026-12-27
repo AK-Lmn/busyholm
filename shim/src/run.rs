@@ -11,7 +11,7 @@
 //! transparent wrapper: the previous command's stdout is copied through byte for byte and its
 //! exit code is returned; only the rate-limit numbers go to the receiver, from a side thread.
 
-use crate::{allowlist, net, runtime};
+use crate::{allowlist, net, origin, runtime};
 use std::io::{Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -69,17 +69,17 @@ fn read_stdin(cap: u64) -> Option<Vec<u8>> {
     }
 }
 
-fn send(args: &Args, body: &[u8], agent: &str, start: Instant) {
+fn send(args: &Args, body: &[u8], agent: &str, origin: &str, start: Instant) {
     let Some(path) = args.runtime.as_deref() else { return };
     let Some(rt) = runtime::load(path) else { return };
-    let _ = net::post(&rt, agent, body, start + NET_BUDGET);
+    let _ = net::post(&rt, agent, origin, body, start + NET_BUDGET);
 }
 
 fn hook_work(args: &Args, start: Instant) {
     let Some(agent) = args.agent.as_deref().filter(|a| allowlist::AGENTS.contains(a)) else { return };
     let Some(input) = read_stdin(MAX_STDIN) else { return };
     let Some(body) = allowlist::filter_hook(&input) else { return };
-    send(args, &body, agent, start);
+    send(args, &body, agent, &origin::headers(), start);
 }
 
 fn hook_mode(args: Args, start: Instant) -> i32 {
@@ -164,7 +164,7 @@ fn statusline_mode(args: Args, start: Instant) -> i32 {
         thread::spawn(move || {
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 if let Some(body) = allowlist::filter_statusline(&copy) {
-                    send(&args, &body, "claude", start);
+                    send(&args, &body, "claude", "", start);
                 }
             }));
             let _ = done_tx.send(());

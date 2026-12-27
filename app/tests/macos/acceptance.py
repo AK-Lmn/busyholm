@@ -253,12 +253,12 @@ def test2_click_routing():
                     "faded": None if o is None else o["data"].get("faded")}
 
         steps = [probe("resident", res), probe("empty strip (dwell > 400 ms: hover-fade)", empty),
-                 probe("resident while faded", res), probe("outside the strip", (sx + sw / 2, sy - 150)),
+                 probe("resident, out of the faded strip", res), probe("outside the strip", (sx + sw / 2, sy - 150)),
                  probe("resident again", res)]
         # (click goes to the strip, click goes to the window beneath). None: not checked. Outside the
         # strip the oracle does not sample (it runs only near the strip), so "not the strip" there is
         # None or False; everywhere else the oracle must have answered.
-        want = [(True, False), (False, True), (False, True), (None, None), (True, False)]
+        want = [(True, False), (False, True), (True, False), (None, None), (True, False)]
         ok = True
         for s, (ws, wb) in zip(steps, want):
             if ws is None:

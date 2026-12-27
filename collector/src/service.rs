@@ -1,6 +1,6 @@
 use std::{io,path::{Path,PathBuf},sync::Arc,time::Duration};
 use busyholm_contracts::{Ledger,Validate,pending_alerts::PendingAlerts};
-use crate::{CoverageFile,AdapterContext,AdapterRouter,Clock,Collector,CollectorInput,CollectorOutput,EventBus,HookMapper,IdentityHasher,Receiver,ReceiverCredentials,private_io,
+use crate::{CoverageFile,AdapterContext,AdapterRouter,Clock,Collector,CollectorInput,CollectorOutput,EventBus,HookMapper,IdentityHasher,Receiver,ReceiverCredentials,private_io,origin::OriginSink,
     ledger::{Calendar,LocalCalendar}};
 
 pub struct ServiceConfig {
@@ -13,9 +13,11 @@ pub struct ServiceConfig {
     pub poll_ms:u64,
     /// When the computer started, if known (`booted_at`): no agent that waited before that still runs.
     pub booted_at:Option<u64>,
+    /// Hears which app each accepted hook came from (`origin`). Never stored.
+    pub origins:Option<OriginSink>,
 }
 impl ServiceConfig {
-    pub fn new(data_dir:PathBuf)->Self {Self{data_dir,seed:0,router:None,poll_ms:1000,booted_at:None}}
+    pub fn new(data_dir:PathBuf)->Self {Self{data_dir,seed:0,router:None,poll_ms:1000,booted_at:None,origins:None}}
 }
 
 /// The adapter context the service uses: the shared clock plus the per-install salt stored in the data folder.
@@ -85,7 +87,7 @@ pub fn run_service(
     private_io::remove_stale_temp_files(&config.data_dir.join("backups"));
     let keys=ReceiverCredentials::load_or_create(&config.data_dir)?;
     let _salt=private_io::load_salt(&config.data_dir)?;
-    let receiver=Receiver::start(&config.data_dir.join("runtime.json"),keys,mapper,bus.sender())?;
+    let receiver=Receiver::start_with_origins(&config.data_dir.join("runtime.json"),keys,mapper,bus.sender(),config.origins.clone())?;
     let mut core=Collector::new(clock.clone(),config.seed);
     let mut failing=false;
     let ledger_path=config.data_dir.join("ledger.json");
