@@ -10,7 +10,7 @@
 
   Needs an interactive desktop (a GitHub windows-latest runner, or a Windows PC nobody uses meanwhile), Windows PowerShell
   5.1, and an app with the real collector: a release build, or a debug build with `--features collector`.
-  It adds and removes the login entry of the current user (HKCU Run, "Busyholm") and the name of the app's notices (HKCU
+  It adds and removes the login entry of the current user (Run, "Busyholm") and the name of the app's notices (HKCU
   Software\Classes\AppUserModelId), and nothing else outside <OutDir>.
 
 .EXAMPLE
@@ -99,7 +99,7 @@ $Claude = Join-Path $Home2 '.claude'
 $Codex = Join-Path $Home2 '.codex'
 $App = Join-Path $OutDir 'app'
 $Log = Join-Path $OutDir 'app.log'
-foreach ($d in $Roaming, "$Claude\projects\p", $App) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+foreach ($d in $Roaming, (Join-Path $Home2 'AppData\Local'), "$Claude\projects\p", $App) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
 Copy-Item -LiteralPath $Binary (Join-Path $App 'busyholm.exe')
 $shim = @((Join-Path (Split-Path $Binary) 'busyholm-hook.exe'), (Join-Path (Split-Path $Binary) '..\..\..\..\target\debug\busyholm-hook.exe')) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 Copy-Item -LiteralPath $shim (Join-Path $App 'busyholm-hook.exe')
@@ -203,7 +203,7 @@ function Codex-Hook([string]$event, $more = @{}) {
 }
 # Windows 11 puts a new icon behind the arrow of the taskbar, where the user has to look for it as well.
 function Tray([bool]$right) {
-  $named = { param($in) if ($in) { $in.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition $AE::AutomationIdProperty, 'NotifyItemIcon')) | Where-Object { $_.Current.Name -like 'Busyholm*' } | Select-Object -First 1 } }
+  $named = { param($in) if ($in) { $in.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition $AE::AutomationIdProperty, 'NotifyItemIcon')) | Where-Object { $_.Current.Name -like 'Busyholm*' -and $_.Current.BoundingRectangle.Width -gt 0 } | Select-Object -First 1 } }
   $class = { param($c) $AE::RootElement.FindFirst($Scope::Children, (New-Object System.Windows.Automation.PropertyCondition $AE::ClassNameProperty, $c)) }
   $icon = & $named (& $class 'Shell_TrayWnd')
   if (-not $icon) {
@@ -224,9 +224,10 @@ function Tray-Menu([string]$item) {
   Start-Sleep -Milliseconds 200; Picture ('menu ' + $item)
   [BhDay]::Click($r[0] + 40, [int](($r[1] + $r[3]) / 2), $false)
 }
-$RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+# The library behind the switch writes for the whole computer when the app runs as an administrator, as on a runner.
+$RunKeys = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'
 $NoticeKey = 'HKCU:\Software\Classes\AppUserModelId\dev.busyholm.desktop'
-function Login-Entry { return (Get-ItemProperty $RunKey -ErrorAction SilentlyContinue).Busyholm }
+function Login-Entry { return $RunKeys | ForEach-Object { (Get-ItemProperty $_ -ErrorAction SilentlyContinue).Busyholm } | Where-Object { $_ } | Select-Object -First 1 }
 # Counted by itself, and imported.
 function Turns {
   try { $l = Json "$Data\ledger.json"; $n = 0; foreach ($d in @($l.days.PSObject.Properties) + @($l.backfill.days.PSObject.Properties)) { if ($d) { $n += [int]$d.Value.claude.turns + [int]$d.Value.codex.turns } }; return $n } catch { return -1 }
@@ -266,7 +267,7 @@ $Steps = [ordered]@{
     Rec 'a notice of Windows is shown' ([bool](Event 'notification' { param($d) $d.shown }) -and -not (Event 'notification_error' { $true } 1)); Picture 'notice'
     Rec 'Windows knows whose notice it is, else it drops it' ((Get-ItemProperty $NoticeKey -ErrorAction SilentlyContinue).DisplayName -eq 'Busyholm')
     Tray $false; $p = Window 'Busyholm' 8
-    Rec 'a click on the tray opens the panel, which names the agent' ([bool]$p -and (Says $p 'Claude Code')); Picture 'panel'
+    Rec 'a click on the tray opens the panel, which names the agent' ([bool]$p -and [bool](Find $p 'Claude Code*' $Kinds::ListItem)); Picture 'panel'
     [BhDay]::Click(300, 200, $false)
     Rec 'a click elsewhere closes the panel and the app still answers' ((Gone 'Busyholm') -and (Answers))
     $before = Turns; Mark
@@ -285,7 +286,7 @@ $Steps = [ordered]@{
   }
   'tray menu' = {
     Tray-Menu 'Open Busyholm'; $d = Window 'Busyholm' 10
-    Rec 'tray menu: the Busyholm window opens' ([bool]$d -and (Says $d 'Claude Code')); Picture 'details'
+    Rec 'tray menu: the Busyholm window opens' ([bool]$d -and [bool](Find $d 'Claude Code*' $Kinds::ListItem)); Picture 'details'
     $d.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     Rec 'closing it leaves the app running' ((Gone 'Busyholm') -and (Answers))
     Mark; Tray-Menu 'Show strip'; $off = Event 'strip_visibility' { param($x) -not $x.visible }; Mark; Tray-Menu 'Show strip'
@@ -339,7 +340,7 @@ try {
   Rec 'no text of an agent is in the log or the data' ($leak.Count -eq 0)
 } finally {
   if ($script:Proc -and -not $script:Proc.HasExited) { Stop-Process -Id $script:Proc.Id -Force }
-  Remove-ItemProperty $RunKey -Name Busyholm -ErrorAction SilentlyContinue; Remove-Item $NoticeKey -ErrorAction SilentlyContinue
+  Remove-ItemProperty $RunKeys -Name Busyholm -ErrorAction SilentlyContinue; Remove-Item $NoticeKey -ErrorAction SilentlyContinue
 }
 $bad = @($Results | Where-Object { -not $_.ok }).Count
 Write-Host "first day: $($Results.Count) checks, $bad failed -> $OutDir"

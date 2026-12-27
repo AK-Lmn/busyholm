@@ -436,9 +436,23 @@ fn notice_key(app_id: &str) -> HSTRING {
     HSTRING::from(format!("Software\\Classes\\AppUserModelId\\{app_id}"))
 }
 
-/// Windows drops the notices of an app it has no name for, without an error. The installer's entry in the Start menu gives
-/// one; an app started from any other folder gets it from here. For this user only, removed by "Delete everything".
-pub fn name_notices(app_id: &str) -> bool {
+/// The installer's entry in the Start menu gives the notices their name and their icon.
+fn in_start_menu() -> bool {
+    ["APPDATA", "ProgramData"].iter().filter_map(std::env::var_os).any(|dir| {
+        let menu = std::path::PathBuf::from(dir).join("Microsoft/Windows/Start Menu/Programs");
+        menu.join("Busyholm.lnk").exists() || menu.join("Busyholm/Busyholm.lnk").exists()
+    })
+}
+
+/// Windows drops the notices of an app it has no name for, without an error. An app that runs without its installer gets
+/// one from here, for this user only; "Delete everything" removes it.
+pub fn name_notices_if_unknown(app_id: &str) {
+    if !in_start_menu() {
+        name_notices(app_id);
+    }
+}
+
+fn name_notices(app_id: &str) -> bool {
     let name: Vec<u16> = "Busyholm\0".encode_utf16().collect();
     // SAFETY: the strings are null terminated and live through the call; the size is that of `name` in bytes.
     unsafe {

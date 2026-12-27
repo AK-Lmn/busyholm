@@ -89,7 +89,7 @@ fn deliver(app: &AppHandle, notices: Vec<Notice>) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
         core(app).apps.noticed(&n.title, &n.agent, now);
         #[cfg(windows)]
-        crate::platform::name_notices(&app.config().identifier);
+        crate::platform::name_notices_if_unknown(&app.config().identifier);
         if let Err(e) = app.notification().builder().title(&n.title).body(&n.body).show() {
             log("notification_error", json!({ "error": e.to_string() }));
             continue;
