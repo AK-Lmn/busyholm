@@ -554,7 +554,8 @@ impl Collector {
     }
     pub fn ledger(&self)->&Ledger {&self.ledger.value}
     /// Takes the counts of the history import, once: days before the first one counted here, and never today. They arrive
-    /// today, so nothing that stands already is worked out again. False when nothing was taken.
+    /// today, or after the last counted day when the clock is behind it, so nothing that stands already is worked out
+    /// again. False when nothing was taken.
     pub fn import_history(&mut self,mut days:LedgerDays)->bool {
         let today=self.ledger.day(self.clock.now_ms());let ledger=&mut self.ledger.value;
         let given_empty=days.is_empty();
