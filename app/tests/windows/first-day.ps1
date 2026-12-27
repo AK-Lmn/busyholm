@@ -205,16 +205,21 @@ function Codex-Hook([string]$event, $more = @{}) {
 function Tray([bool]$right) {
   $named = { param($in) if ($in) { $in.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition $AE::AutomationIdProperty, 'NotifyItemIcon')) | Where-Object { $_.Current.Name -like 'Busyholm*' -and $_.Current.BoundingRectangle.Width -gt 0 } | Select-Object -First 1 } }
   $class = { param($c) $AE::RootElement.FindFirst($Scope::Children, (New-Object System.Windows.Automation.PropertyCondition $AE::ClassNameProperty, $c)) }
-  $icon = & $named (& $class 'Shell_TrayWnd')
-  if (-not $icon) {
-    $r = (@(Read-Log) | Where-Object { $_.event -eq 'tray_rect' -and $_.data.rect } | Select-Object -Last 1).data.rect   # the arrow, then
-    if (-not $r) { throw 'Windows gave the tray icon no place' }
-    $icon = & $named (& $class 'TopLevelWindowForOverflowXamlIsland')
-    if (-not $icon) { [BhDay]::Click([int]($r[0] + $r[2] / 2), [int]($r[1] + $r[3] / 2), $false); $icon = Wait-For 6 { & $named (& $class 'TopLevelWindowForOverflowXamlIsland') } }
-    if (-not $icon) { Picture 'no tray icon'; throw 'no icon in the taskbar and none behind its arrow' }
-    Start-Sleep -Milliseconds 400
+  # Its place, once it stays there: the list behind the arrow opens and closes slowly.
+  $place = {
+    foreach ($c in 'Shell_TrayWnd', 'TopLevelWindowForOverflowXamlIsland') {
+      $icon = & $named (& $class $c)
+      if ($icon) { $a = $icon.Current.BoundingRectangle; Start-Sleep -Milliseconds 400; $b = $icon.Current.BoundingRectangle; if ($b.Width -gt 0 -and $a -eq $b) { return $b } }
+    }
   }
-  $r = $icon.Current.BoundingRectangle
+  $r = Wait-For 1 $place
+  if (-not $r) {
+    $arrow = (@(Read-Log) | Where-Object { $_.event -eq 'tray_rect' -and $_.data.rect } | Select-Object -Last 1).data.rect   # Windows gives the place of the arrow for a hidden icon
+    if (-not $arrow) { throw 'Windows gave the tray icon no place' }
+    [BhDay]::Click([int]($arrow[0] + $arrow[2] / 2), [int]($arrow[1] + $arrow[3] / 2), $false)
+    $r = Wait-For 6 $place
+    if (-not $r) { Picture 'no tray icon'; throw 'no icon in the taskbar and none behind its arrow' }
+  }
   [BhDay]::Click([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2), $right)
 }
 function Tray-Menu([string]$item) {
