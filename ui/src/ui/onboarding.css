@@ -42,7 +42,6 @@ body.onboarding { overflow: hidden; background: var(--surface-solid); }
 
 .ob-parts, .ob-choice { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .ob-choice legend { padding: 0; margin: 14px 0 8px; font-size: 12px; font-weight: 600; color: var(--text-secondary); }
-[data-os]:not([data-os="macos"]) .mac-only { display: none; }
 .ob-check, .ob-choice label {
   display: flex; gap: 11px; align-items: flex-start; padding: 10px 12px; border-radius: 10px;
   background: var(--surface-raised); box-shadow: inset 0 0 0 1px var(--hairline); cursor: default;
@@ -88,3 +87,7 @@ pre.diff:focus-visible { outline-offset: -2px; }
 .ob-dots .dot[data-on="true"] { width: 18px; border-radius: 4px; background: var(--accent-solid); }
 .ob-actions { display: flex; gap: 8px; }
 .ob-actions .btn { min-width: 84px; min-height: 30px; }
+
+/* A part of a sentence that is true on macOS only. */
+.ob-choice label .mac-only { display: inline; }
+:root:not([data-os="macos"]) .ob-choice label .mac-only { display: none; }
