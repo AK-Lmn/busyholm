@@ -6,8 +6,8 @@
 //! - `epoch_to_ms` must follow its documented unit rule exactly.
 //! - `history::record` must never panic and must stay consistent with `parse_iso_ms`.
 
-use busyholm_collector_claude::history::record;
-use busyholm_collector_claude::time::{epoch_to_ms, parse_iso_ms};
+use collector_claude::history::record;
+use collector_claude::time::{epoch_to_ms, parse_iso_ms};
 
 struct Rng(u64);
 impl Rng {
@@ -134,7 +134,7 @@ fn mutated(rng: &mut Rng, base: &str) -> String {
     match rng.below(6) {
         0 => {
             let i = rng.below(b.len() as u64) as usize;
-            b[i] = b"0123456789-:T.Z+".as_bytes()[rng.below(16) as usize];
+            b[i] = b"0123456789-:T.Z+"[rng.below(16) as usize];
         }
         1 => {
             let i = rng.below(b.len() as u64) as usize;
@@ -159,7 +159,8 @@ fn parse_iso_ms_agrees_with_the_strict_reference() {
     let mut rng = Rng(seed());
     let mut normalized = 0u64;
     for _ in 0..iters() {
-        let s = if rng.below(2) == 0 { valid_timestamp(&mut rng) } else { mutated(&mut rng, &valid_timestamp(&mut rng)) };
+        let base = valid_timestamp(&mut rng);
+        let s = if rng.below(2) == 0 { base.clone() } else { mutated(&mut rng, &base) };
         let got = std::panic::catch_unwind(|| parse_iso_ms(&s)).expect("parse_iso_ms panicked");
         let want = reference(&s);
         match (got, want) {
@@ -234,7 +235,8 @@ fn history_record_never_panics_and_stays_consistent() {
             }
             _ => {
                 // A structured but random JSON line.
-                let ts = if rng.below(3) == 0 { valid_timestamp(&mut rng) } else { mutated(&mut rng, &valid_timestamp(&mut rng)) };
+                let base = valid_timestamp(&mut rng);
+                let ts = if rng.below(3) == 0 { base.clone() } else { mutated(&mut rng, &base) };
                 let ty = types[rng.below(types.len() as u64) as usize];
                 let stop = stops[rng.below(stops.len() as u64) as usize];
                 let id = format!("msg_{:x}", rng.next());
