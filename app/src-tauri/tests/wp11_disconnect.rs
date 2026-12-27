@@ -612,6 +612,23 @@ fn m6_shipping_connector_does_not_offer_opencode_and_refuses_to_install_it() {
     assert!(c.preview_connect(&[Part::ClaudeHooks]).is_ok());
 }
 
+/// Some folder names cannot be written into the line that Codex runs on Windows: only that part is refused, in one sentence.
+#[test]
+#[cfg(windows)]
+fn a_folder_name_that_codex_cannot_take_leaves_the_other_parts() {
+    let mut e = env();
+    e.layout.data_dir = e.home.join("R&D team").join("Busyholm");
+    let mut c = e.connector();
+    let st = c.status().unwrap();
+    let codex = part(&st, Part::CodexHooks);
+    let why = codex.unavailable_reason.clone().expect("a reason");
+    assert!(!codex.available && why.contains("\"&\"") && !why.contains("R&D"), "{why}");
+    let before = e.snapshot();
+    assert_eq!(c.preview_connect(&[Part::ClaudeHooks, Part::CodexHooks]).unwrap_err(), why);
+    assert_eq!(e.snapshot(), before);
+    round(&mut c, &[Part::ClaudeHooks, Part::ClaudeStatusline]).unwrap();
+}
+
 #[test]
 fn m6_an_already_installed_opencode_plugin_can_still_be_disconnected() {
     let e = env();

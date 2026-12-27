@@ -47,6 +47,8 @@ pub enum InstallError {
     /// The part is recorded in `old`, in another folder than `now`.
     Elsewhere { old: PathBuf, now: PathBuf },
     ToolNotFound { dir: PathBuf },
+    /// Windows: the hook line of Codex cannot be written safely, because of `what` in the path of the data folder.
+    CodexFolder { what: String },
     PluginSource { detail: String },
     Foreign { path: PathBuf, detail: String },
     Verify { path: PathBuf, detail: String },
@@ -70,6 +72,7 @@ impl std::fmt::Display for InstallError {
             Manifest { detail } => write!(f, "install manifest: {detail}"),
             Elsewhere { old, now } => write!(f, "Busyholm is still connected in {}, so disconnect that before you connect {}.", old.display(), now.display()),
             ToolNotFound { dir } => write!(f, "{} does not exist; is the tool installed?", dir.display()),
+            CodexFolder { what } => write!(f, "Codex cannot be connected on this computer, because the path of Busyholm's data folder has {what} in it and Windows would read that as part of a command."),
             PluginSource { detail } => write!(f, "plugin source: {detail}"),
             Foreign { path, detail } => write!(f, "{}: {detail}", path.display()),
             Verify { path, detail } => write!(f, "internal check failed for {} ({detail}); nothing was written", path.display()),
@@ -420,7 +423,30 @@ impl Installer {
         }
         // On Windows, Codex uses PowerShell or cmd. This runs in both, also with a space or a bracket in the path, but only
         // with a single pair of quotes: so the helper finds the runtime file by itself, in the folder above its own.
+        // Some folder names still break it: see `codex_refusal`.
         format!("cmd /c \"{shim}\" hook --agent codex --owner {tag}")
+    }
+
+    /// Why Codex cannot be connected here, if so. Its line has to read the same in `cmd` and in PowerShell, and no way of
+    /// quoting does that for every folder name. Each rule is from `shim/tests/e2e_windows.rs` or the list in DECISIONS.md.
+    pub fn codex_refusal(&self) -> Option<InstallError> {
+        if self.shell == Shell::Posix {
+            return None;
+        }
+        let shim = path_string(&self.layout.shim_path());
+        let quotes = ['\u{201c}', '\u{201d}', '\u{201e}'];
+        // `cmd` drops the quotes around a path without a space, and around one with a space and an `@`.
+        let bare = |c: char| !shim.contains(' ') && matches!(c, '(' | ',' | ';' | '=');
+        let at = |c: char| c == '@' && shim.contains(char::is_whitespace);
+        let bad = shim.chars().find(|&c| matches!(c, '$' | '`' | '&' | '^') || quotes.contains(&c) || bare(c) || at(c));
+        let what = match bad {
+            Some('@') => "\"@\" and a space".to_string(),
+            Some(c) => format!("\"{c}\""),
+            // `%NAME%` is filled in, and which names exist can change at any time.
+            None if shim.matches('%').count() > 1 => "two \"%\"".to_string(),
+            None => return None,
+        };
+        Some(InstallError::CodexFolder { what })
     }
 
     fn codex_groups(&self, tag: &str) -> Vec<(String, J)> {
@@ -556,6 +582,9 @@ impl Installer {
                 id: "codex-hooks",
                 tool: InstallTool::Codex,
                 target: InstallTarget::CodexHooks,
+            if let Some(e) = self.codex_refusal() {
+                return Err(e);
+            }
                 state: InstallState::PendingReview,
                 groups: self.codex_groups(&tag),
             };
