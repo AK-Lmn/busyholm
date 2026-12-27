@@ -21,6 +21,8 @@ pub struct RealCollector {
     /// INT-2: where the installer's hook state comes from; attached to each run's event bus.
     pub hooks: Option<crate::hooks_link::HooksLink>,
     pub skip_flush: Arc<AtomicBool>,
+    /// Where each agent's hooks come from; read by the shell when a click asks for the agent.
+    pub apps: crate::agent_apps::AgentApps,
 }
 
 impl RealCollector {
@@ -29,11 +31,16 @@ impl RealCollector {
         use std::hash::{BuildHasher, Hasher};
         let mut h = std::collections::hash_map::RandomState::new().build_hasher();
         h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
-        RealCollector { data_dir, seed: h.finish() as u32, hooks: None, skip_flush: Arc::new(AtomicBool::new(false)) }
+        RealCollector { data_dir, seed: h.finish() as u32, hooks: None, skip_flush: Arc::new(AtomicBool::new(false)), apps: Default::default() }
     }
 
     pub fn with_hooks(mut self, hooks: crate::hooks_link::HooksLink) -> Self {
         self.hooks = Some(hooks);
+        self
+    }
+
+    pub fn with_apps(mut self, apps: crate::agent_apps::AgentApps) -> Self {
+        self.apps = apps;
         self
     }
 }
@@ -66,6 +73,8 @@ impl Collector for RealCollector {
             let hooks_sender = sender.clone();
             link.attach(Box::new(move |tool, status| hooks_sender.hooks(tool, status).is_ok()));
         }
+        let apps = self.apps.clone();
+        let origins: collector::OriginSink = Arc::new(move |agents, o| apps.record(agents, crate::platform::agent_app(o.parent, o.app.as_deref())));
         std::thread::scope(|s| {
             // Turn the hub's stop flag into the collector's own shutdown message.
             s.spawn(|| {
@@ -79,7 +88,7 @@ impl Collector for RealCollector {
                     let _ = sender.shutdown();
                 }
             });
-            let r = sidecar::run(self.data_dir.clone(), self.seed, &roots, clock, bus, |o| {
+            let r = sidecar::run_with_origins(self.data_dir.clone(), self.seed, &roots, clock, bus, Some(origins), |o| {
                 let ok = match o {
                     CollectorOutput::Snapshot(s) => out.send(Feed::Snapshot(s)),
                     CollectorOutput::Moment(m) => out.send(Feed::Moment(m)),

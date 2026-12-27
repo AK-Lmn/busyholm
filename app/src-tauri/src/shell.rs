@@ -15,6 +15,7 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
+use crate::agent_apps::AgentApps;
 use crate::clickthrough::{self, ClickThrough, Sample};
 use crate::geometry::{self, MonitorInfo, Os, PRect, Placement};
 use crate::hub::{Collector, FeedSender, Hub, HubConfig, Outlet};
@@ -121,6 +122,7 @@ pub struct Core {
     world: Mutex<crate::world_inputs::Tracker>,
     world_gen: AtomicU64,
     watch_registered: AtomicBool,
+    apps: AgentApps,
 }
 
 fn core(app: &AppHandle) -> Arc<Core> {
@@ -290,6 +292,8 @@ impl Core {
                 .skip_taskbar(true)
                 .focused(false)
                 .focusable(false)
+                // The strip is never the active window, so every click on it is a first click.
+                .accept_first_mouse(true)
                 .always_on_top(true)
                 .visible(false)
                 .visible_on_all_workspaces(true)
@@ -488,6 +492,17 @@ impl Core {
                 me.check_fullscreen();
             }
         });
+    }
+
+    /// Main thread.
+    fn go_to_agent(&self, agent: &str) -> bool {
+        let app = self.apps.get(agent);
+        let found = app.as_ref().is_some_and(platform::bring_forward);
+        if let (Some(app), false) = (&app, found) {
+            self.apps.forget(app);
+        }
+        log("go_to_agent", json!({ "known": app.is_some(), "found": found }));
+        found
     }
 
     fn on_attention(self: &Arc<Self>, needs_you: bool) {
@@ -1094,23 +1109,23 @@ impl Collector for NullCollector {
     }
 }
 
-fn pick_collector(opts: &Opts, data_dir: &std::path::Path, hooks: crate::hooks_link::HooksLink) -> Box<dyn Collector> {
+fn pick_collector(opts: &Opts, data_dir: &std::path::Path, hooks: crate::hooks_link::HooksLink, apps: AgentApps) -> Box<dyn Collector> {
     if let Some(dir) = &opts.mock {
         let mode = if opts.mock_static { MockMode::Static } else { MockMode::Cycle { period: Duration::from_secs(3) } };
         return Box::new(MockCollector::new(dir.clone(), mode).with_pick(opts.mock_fixture.clone()));
     }
-    default_collector(data_dir, hooks)
+    default_collector(data_dir, hooks, apps)
 }
 
 /// With the `collector` feature: the real WP-03 collector.
 #[cfg(feature = "collector")]
-fn default_collector(data_dir: &std::path::Path, hooks: crate::hooks_link::HooksLink) -> Box<dyn Collector> {
-    Box::new(crate::collector_link::RealCollector::new(data_dir.to_path_buf()).with_hooks(hooks))
+fn default_collector(data_dir: &std::path::Path, hooks: crate::hooks_link::HooksLink, apps: AgentApps) -> Box<dyn Collector> {
+    Box::new(crate::collector_link::RealCollector::new(data_dir.to_path_buf()).with_hooks(hooks).with_apps(apps))
 }
 
 /// Without it: the fixture mock in development builds, nothing in release builds.
 #[cfg(not(feature = "collector"))]
-fn default_collector(_data_dir: &std::path::Path, _hooks: crate::hooks_link::HooksLink) -> Box<dyn Collector> {
+fn default_collector(_data_dir: &std::path::Path, _hooks: crate::hooks_link::HooksLink, _apps: AgentApps) -> Box<dyn Collector> {
     if cfg!(debug_assertions) && crate::opts::repo_fixtures().exists() {
         return Box::new(MockCollector::new(crate::opts::repo_fixtures(), MockMode::Cycle { period: Duration::from_secs(3) }));
     }
@@ -1217,6 +1232,23 @@ fn bh_close(window: WebviewWindow, core: CoreState<'_>) {
     }
 }
 
+/// Agent id to the name of the app it runs in, for the agents that can be reached.
+#[tauri::command]
+fn bh_agent_apps(core: CoreState<'_>) -> std::collections::HashMap<String, String> {
+    core.apps.names()
+}
+
+/// Brings the app forward that an agent runs in. False when that is not known or the app has quit.
+#[tauri::command]
+fn bh_go_to_agent(window: WebviewWindow, core: CoreState<'_>, agent: String) -> bool {
+    let found = core.go_to_agent(&agent);
+    // The strip has no room to say so; the details window lists who waits.
+    if !found && window.label() == "strip" {
+        core.inner().open_surface("details");
+    }
+    found
+}
+
 const PAGE_EVENTS: &[&str] = &["resident_click", "card_open", "card_close", "ambient_input"];
 
 #[tauri::command]
@@ -1277,7 +1309,7 @@ pub fn run() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            bh_get_snapshot, bh_get_world_inputs, bh_hit_rects, bh_visibility_ack, bh_renderer_stats, bh_ambient_exit, bh_get_settings, bh_set_settings, bh_open, bh_close, bh_page_event,
+            bh_get_snapshot, bh_get_world_inputs, bh_hit_rects, bh_visibility_ack, bh_renderer_stats, bh_ambient_exit, bh_get_settings, bh_set_settings, bh_open, bh_close, bh_page_event, bh_agent_apps, bh_go_to_agent,
             wp11_glue::bh_connect_status, wp11_glue::bh_connect_preview, wp11_glue::bh_disconnect_preview, wp11_glue::bh_connect_apply, wp11_glue::bh_delete_everything, wp11_glue::bh_onboarding, wp11_glue::bh_third_party_notices
         ])
         .setup(move |app| {
@@ -1303,6 +1335,7 @@ pub fn run() {
                 world: Mutex::new(crate::world_inputs::Tracker::new(data_dir.clone())),
                 world_gen: AtomicU64::new(0),
                 watch_registered: AtomicBool::new(false),
+                apps: AgentApps::new(),
             });
             app.manage(core.clone());
 
@@ -1323,7 +1356,7 @@ pub fn run() {
             core.start_idle_trigger();
             core.start_world_file_watch();
 
-            let hub = Hub::start(pick_collector(&opts, &core.data_dir, hooks.clone()), Arc::new(TauriOutlet { app: h.clone() }), HubConfig::default());
+            let hub = Hub::start(pick_collector(&opts, &core.data_dir, hooks.clone(), core.apps.clone()), Arc::new(TauriOutlet { app: h.clone() }), HubConfig::default());
             *core.hub.lock().unwrap() = Some(hub);
 
             match platform::strip_support() {

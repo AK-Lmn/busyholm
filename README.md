@@ -13,9 +13,9 @@ A cozy papercut river island that lives along the bottom of your screen and grow
 
 ## Features
 
-- **A strip along the bottom of the screen.** It floats above other windows without stealing focus, is click-through except where a resident or object is, and hides itself while another app is fullscreen.
+- **A strip along the bottom of the screen.** It floats above other windows without stealing focus, is click-through except for the bell and the residents that wait at it, and hides itself while another app is fullscreen.
 - **Real agent activity.** Collectors read Claude Code and Codex activity (hooks, status line, transcripts and activity logs). Adapters for OpenCode and Antigravity CLI are in the repository but not switched on in this version.
-- **Needs-you alerts.** A bell, a flag and an optional notification when an agent is waiting for a permission or an answer.
+- **Needs-you alerts.** A bell, a flag and an optional notification when an agent is waiting for a permission or an answer. On macOS a click on any of them brings forward the terminal or editor that agent runs in; so does the arrow beside an agent in the menu bar popover. It is the app that comes forward, not the exact tab.
 - **A world that grows.** A deterministic progression engine turns daily counts (completed turns, working time, active days) into planks, stone and seeds, and those into 12 structures and 24 decorations. Nothing rewards answering faster.
 - **Usage limits as weather.** The five-hour and weekly limit usage that the agents report shows up as sky and clouds.
 - **Ambient mode.** A fullscreen diorama view you open from the tray or with a shortcut.

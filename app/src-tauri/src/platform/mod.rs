@@ -28,6 +28,10 @@ pub type Notify = Arc<dyn Fn() + Send + Sync + 'static>;
 mod mac;
 #[cfg(target_os = "macos")]
 pub use mac::*;
+#[cfg(target_os = "macos")]
+mod mac_apps;
+#[cfg(target_os = "macos")]
+pub use mac_apps::*;
 
 #[cfg(windows)]
 mod windows;
@@ -38,3 +42,13 @@ pub use self::windows::*;
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::*;
+
+/// Going from an alert to the agent's app exists on macOS only.
+#[cfg(not(target_os = "macos"))]
+pub fn agent_app(_parent: Option<u32>, _bundle: Option<&str>) -> Option<crate::agent_apps::HostApp> {
+    None
+}
+#[cfg(not(target_os = "macos"))]
+pub fn bring_forward(_host: &crate::agent_apps::HostApp) -> bool {
+    false
+}

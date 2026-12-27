@@ -625,7 +625,7 @@ function buildAgents() {
   again.addEventListener("click", () => location.assign("onboarding.html?again=1"));
 
   return [
-    h("p.intro", { text: "Hooks let a resident ring the bell and raise a flag when your agent needs you. Busyholm reads your agents' activity logs and transcripts to count events and never keeps, shows or sends their text; from hooks, only event types, ids, timings and counts ever leave the agent process over loopback." }),
+    h("p.intro", { text: "Hooks let a resident ring the bell and raise a flag when your agent needs you. Busyholm reads your agents' activity logs and transcripts to count events and never keeps, shows or sends their text; from hooks, only event types, ids, timings, counts and which app the agent runs in ever leave the agent process over loopback." }),
     caption("Connections", "cap-connections"),
     hookList,
     h("p.note.warn", { id: "shim-note", hidden: true }, icon("warning"), h("span", { text: "The hook helper is missing from this build." })),

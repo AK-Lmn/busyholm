@@ -82,6 +82,8 @@ export interface RendererOptions {
   onHitRects?: (msg: HitRects) => void;
   /** keep a per-frame debug log (ring buffer) */
   debug?: boolean;
+  /** which residents and bells are published as HitRects: every one (default), only waiting ones, or none */
+  clickable?: 'all' | 'alerts' | 'none';
   /** extra interactive rectangles (CSS px) published with the residents, e.g. WP-02's fixed test rect */
   extraHitBoxes?: () => { x: number; y: number; w: number; h: number; kind: RectKind }[];
   /** measurement only: a fixed tick rate and drawing every tick (CPU at 30 fps) */

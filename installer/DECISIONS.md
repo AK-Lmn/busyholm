@@ -15,6 +15,8 @@ Written 2026-10-12. Contract-level points are in `contracts/CHANGES.md` under "F
 - Trusted files (runtime file and the saved previous status line): opened first with `O_NOFOLLOW | O_NONBLOCK` and judged by `fstat` on the handle (regular file, owned by the current user, no group/other bits, size capped), so a swap or a FIFO cannot redirect or block it. Runtime file: under 64 KiB, `v == 1`,
   port 1024..65535, credentials `[A-Za-z0-9_-]{8,256}`; anything else means "receiver absent" (silent exit 0).
 - Ids (`session_id` etc.) pass a fixed character set (`[A-Za-z0-9._:+/=@-]`), never prose. Non-UTF-8 arguments are read lossily; a panic anywhere still exits 0 in hook mode.
+- On macOS hook mode adds two headers about where it runs, never about content: the id of its parent process and the
+  bundle identifier it inherited (`__CFBundleIdentifier`, letters, digits, dots and hyphens only). See `app/README.md`, "From an alert to the agent".
 - Status line mode: forwards only complete `rate_limits` windows (a missing window is never 0%), runs the prior command with
   the same stdin bytes through `sh -c`, copies its stdout through unchanged and returns its exit code. A prior command killed by a signal gives 128 + signal. The POST runs on a side
   thread; after the prior command ends the wrapper waits at most 250 ms for it, so a hung receiver cannot slow a redraw. `cmd /C` on Windows is untested.

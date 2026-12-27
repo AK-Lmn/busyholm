@@ -5,7 +5,7 @@
 //! body with `X-Busyholm-Agent`; the router sends it to that adapter's `map_hook`. The same router is
 //! rebuilt from at start and polled by the service loop, so registry, transcript, rollout and process
 //! signals flow into the same state machine as the hooks.
-use collector::{adapter_context, Adapter, AdapterContext, AdapterError, AdapterRouter, Clock, CollectorOutput, EventBus, HookMapper, ServiceConfig};
+use collector::{adapter_context, Adapter, AdapterContext, AdapterError, AdapterRouter, Clock, CollectorOutput, EventBus, HookMapper, OriginSink, ServiceConfig};
 use collector::contracts::{common::Tool, AgentEvent};
 use collector_claude::adapter::{ClaudeAdapter, ClaudeConfig};
 use collector_claude::fsx::Fsx;
@@ -227,6 +227,14 @@ pub fn run(
     data_dir: PathBuf, seed: u32, roots: &Roots, clock: Arc<dyn Clock>, bus: EventBus,
     output: impl FnMut(CollectorOutput) -> io::Result<()>,
 ) -> io::Result<()> {
+    run_with_origins(data_dir, seed, roots, clock, bus, None, output)
+}
+
+/// Like `run`; `origins` hears which app each accepted hook came from.
+pub fn run_with_origins(
+    data_dir: PathBuf, seed: u32, roots: &Roots, clock: Arc<dyn Clock>, bus: EventBus, origins: Option<OriginSink>,
+    output: impl FnMut(CollectorOutput) -> io::Result<()>,
+) -> io::Result<()> {
     let ctx = adapter_context(&data_dir, clock.clone())?;
     let router = Arc::new(build_router(ctx, roots));
     let mapper: Arc<dyn HookMapper> = router.clone();
@@ -234,5 +242,6 @@ pub fn run(
     config.seed = seed;
     config.router = Some(router);
     config.booted_at = collector::booted_at();
+    config.origins = origins;
     collector::run_service(config, bus, clock, mapper, output)
 }
