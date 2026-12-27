@@ -88,6 +88,8 @@ fn deliver(app: &AppHandle, notices: Vec<Notice>) {
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
         core(app).apps.noticed(&n.title, &n.agent, now);
+        #[cfg(windows)]
+        crate::platform::name_notices(&app.config().identifier);
         if let Err(e) = app.notification().builder().title(&n.title).body(&n.body).show() {
             log("notification_error", json!({ "error": e.to_string() }));
             continue;
@@ -256,6 +258,8 @@ pub fn bh_delete_everything(window: WebviewWindow) -> Result<connect::Status, St
         || {
             c.stop_collector_without_flush();
             c.disable_autostart_for_delete();
+            #[cfg(windows)]
+            crate::platform::forget_notices(&app.config().identifier);
         },
         |s| {
             let _ = app.emit("bh:connect-status", s);

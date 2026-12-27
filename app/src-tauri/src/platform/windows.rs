@@ -23,10 +23,11 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, WebviewWindow};
 use std::ffi::c_void;
 
-use windows::core::BOOL;
+use windows::core::{BOOL, HSTRING};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::System::Registry::{RegDeleteTreeW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
@@ -429,4 +430,44 @@ pub fn window_at(_x: f64, _y: f64) -> Option<isize> {
 }
 pub fn window_number(_w: &WebviewWindow) -> Option<isize> {
     None
+}
+
+fn notice_key(app_id: &str) -> HSTRING {
+    HSTRING::from(format!("Software\\Classes\\AppUserModelId\\{app_id}"))
+}
+
+/// Windows drops the notices of an app it has no name for, without an error. The installer's entry in the Start menu gives
+/// one; an app started from any other folder gets it from here. For this user only, removed by "Delete everything".
+pub fn name_notices(app_id: &str) -> bool {
+    let name: Vec<u16> = "Busyholm\0".encode_utf16().collect();
+    // SAFETY: the strings are null terminated and live through the call; the size is that of `name` in bytes.
+    unsafe {
+        RegSetKeyValueW(HKEY_CURRENT_USER, &notice_key(app_id), &HSTRING::from("DisplayName"), REG_SZ.0, Some(name.as_ptr().cast()), (name.len() * 2) as u32)
+    }
+    .is_ok()
+}
+
+pub fn forget_notices(app_id: &str) {
+    // SAFETY: a null terminated string that lives through the call.
+    let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &notice_key(app_id)) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_knows_the_name_of_the_notices_until_everything_is_deleted() {
+        let id = format!("dev.busyholm.test-{}", std::process::id());
+        let name = || {
+            let key = format!("HKCU\\Software\\Classes\\AppUserModelId\\{id}");
+            let out = std::process::Command::new("reg").args(["query", &key, "/v", "DisplayName"]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().rsplit("    ").next().unwrap_or("").to_string()
+        };
+        assert_eq!(name(), "");
+        assert!(name_notices(&id) && name_notices(&id));
+        assert_eq!(name(), "Busyholm");
+        forget_notices(&id);
+        assert_eq!(name(), "");
+    }
 }

@@ -10,7 +10,8 @@
 
   Needs an interactive desktop (a GitHub windows-latest runner, or a Windows PC nobody uses meanwhile), Windows PowerShell
   5.1, and an app with the real collector: a release build, or a debug build with `--features collector`.
-  It adds and removes the login entry of the current user (HKCU Run, "Busyholm") and nothing else outside <OutDir>.
+  It adds and removes the login entry of the current user (HKCU Run, "Busyholm") and the name of the app's notices (HKCU
+  Software\Classes\AppUserModelId), and nothing else outside <OutDir>.
 
 .EXAMPLE
   powershell -File app\tests\windows\first-day.ps1 -Binary app\src-tauri\target\release\busyholm.exe
@@ -194,6 +195,7 @@ function Tray-Menu([string]$item) {
   [BhDay]::Click([int]($r.X + 40), [int]($r.Y + $r.Height / 2), $false)
 }
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$NoticeKey = 'HKCU:\Software\Classes\AppUserModelId\dev.busyholm.desktop'
 function Login-Entry { return (Get-ItemProperty $RunKey -ErrorAction SilentlyContinue).Busyholm }
 # Counted by itself, and imported.
 function Turns {
@@ -232,6 +234,7 @@ $Steps = [ordered]@{
     Mark; Claude-Hook 'PermissionRequest' @{ tool_name = 'Bash'; tool_input = @{ command = 'BHCANARY' } }
     Rec 'Claude Code: it waits for you' ([bool](Event 'snapshot' { param($d) $d.needs_you -eq 1 }))
     Rec 'a notice of Windows is shown' ([bool](Event 'notification' { param($d) $d.shown }) -and -not (Event 'notification_error' { $true } 1)); Picture 'notice'
+    Rec 'Windows knows whose notice it is, else it drops it' ((Get-ItemProperty $NoticeKey -ErrorAction SilentlyContinue).DisplayName -eq 'Busyholm')
     Tray $false; $p = Window 'Busyholm' 8
     Rec 'a click on the tray opens the panel, which names the agent' ([bool]$p -and (Says $p 'Claude Code')); Picture 'panel'
     [BhDay]::Click(300, 200, $false)
@@ -294,7 +297,7 @@ $Steps = [ordered]@{
     $left = @(Get-ChildItem -Recurse -Force -LiteralPath $Data -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName.Substring($Data.Length) })
     Rec 'the data folder is gone' (-not (Test-Path -LiteralPath $Data)) ($left -join ' ')
     Rec 'the settings of Claude Code are as before, byte for byte' ([IO.File]::ReadAllText("$Claude\settings.json") -eq $OwnSettings)
-    Rec 'the hooks of Codex and the login entry are gone' (-not (Test-Path -LiteralPath "$Codex\hooks.json") -and -not (Login-Entry))
+    Rec 'the hooks of Codex, the login entry and the name of the notices are gone' (-not (Test-Path -LiteralPath "$Codex\hooks.json") -and -not (Login-Entry) -and -not (Test-Path $NoticeKey))
   }
 }
 try {
@@ -306,7 +309,7 @@ try {
   Rec 'no text of an agent is in the log or the data' ($leak.Count -eq 0)
 } finally {
   if ($script:Proc -and -not $script:Proc.HasExited) { Stop-Process -Id $script:Proc.Id -Force }
-  Remove-ItemProperty $RunKey -Name Busyholm -ErrorAction SilentlyContinue
+  Remove-ItemProperty $RunKey -Name Busyholm -ErrorAction SilentlyContinue; Remove-Item $NoticeKey -ErrorAction SilentlyContinue
 }
 $bad = @($Results | Where-Object { -not $_.ok }).Count
 Write-Host "first day: $($Results.Count) checks, $bad failed -> $OutDir"
