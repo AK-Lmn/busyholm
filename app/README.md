@@ -105,7 +105,8 @@ Click-through is decided by the core, not the page: the core polls the cursor (3
 macOS only. A click on the bell (whoever waits longest), on a waiting resident, on a notice, or on the arrow of a row in the popover or the details window (there also Enter) brings the agent's app forward.
 
 - `busyholm-hook` sends two headers with each hook: the id of the process that ran it, and `__CFBundleIdentifier`, which macOS sets for every program started from an app. `platform::agent_app` walks up from that process to the nearest app with a Dock icon. Where there is none above it (a tmux server belongs to no app) the identifier decides, so inside tmux it is the app in which the tmux server was first started.
-- The app is opened the way the Dock does it, so it comes from another Space and its minimised window comes back. It is never started: an app that has quit is forgotten and its arrow disappears.
+- The very process comes forward, also when two copies of an app run. Busyholm only sends requests to a process that runs, so a click can never start a program: an app that has quit is forgotten and its arrow disappears. The price is that a window in the Dock stays there: its app becomes the active one, and one click in the Dock brings the window back.
+- A notice is matched by its title and the time macOS delivered it, since titles repeat. If that fits no agent or two, the details window opens.
 - No permission is needed. Choosing the exact tab would need the right to control the terminal, which also lets a program read what is on its screen, so Busyholm does not ask for it.
 - The process id, the identifier and the app name stay in memory. Pages get the name only, the test log only whether an app was found. After a restart of Busyholm an agent can be reached again after its next hook.
 - The strip publishes HitRects only for the bell and the waiting residents; everything else stays click-through. On Windows and Linux it publishes none.

@@ -86,11 +86,12 @@ fn deliver(app: &AppHandle, notices: Vec<Notice>) {
         if looking {
             continue;
         }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        core(app).apps.noticed(&n.title, &n.agent, now);
         if let Err(e) = app.notification().builder().title(&n.title).body(&n.body).show() {
             log("notification_error", json!({ "error": e.to_string() }));
             continue;
         }
-        core(app).apps.noticed(&n.title, &n.agent);
         #[cfg(target_os = "macos")]
         listen_for_clicks(app);
     }
@@ -116,9 +117,9 @@ fn listen_for_clicks(app: &AppHandle) {
             let h = app.clone();
             let _ = app.run_on_main_thread(move || {
                 let target = h.clone();
-                let on = crate::platform::on_notice_click(std::sync::Arc::new(move |title| {
+                let on = crate::platform::on_notice_click(std::sync::Arc::new(move |title, delivered| {
                     let c = core(&target);
-                    let found = c.apps.agent_of_notice(&title).is_some_and(|agent| c.go_to_agent(&agent));
+                    let found = c.apps.agent_of_notice(&title, delivered).is_some_and(|agent| c.go_to_agent(&agent));
                     if !found {
                         c.open_surface("details");
                     }
