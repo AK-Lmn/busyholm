@@ -163,7 +163,9 @@ mod tests {
     fn link() -> (HistoryLink, impl Fn(State)) {
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
-        let l = HistoryLink::new(move |s| drop(tx.lock().unwrap().send(s)));
+        let l = HistoryLink::new(move |s| {
+            let _ = tx.lock().unwrap().send(s);
+        });
         (l, move |want| while rx.recv_timeout(Duration::from_secs(5)).expect("the state comes") != want {})
     }
     fn until_stopped(stop: &AtomicBool) -> Option<LedgerDays> {
