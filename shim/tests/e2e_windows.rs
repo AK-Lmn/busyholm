@@ -2,12 +2,13 @@
 //! the real `busyholm-hook.exe` and a test receiver, with a space, brackets and an accent in the folder name.
 #![cfg(windows)]
 
-use busyholm_installer::{Component, Installer, Layout, Shell, Sources};
+use busyholm_installer::{Component, InstallError, Installer, Layout, Shell, Sources};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
@@ -15,7 +16,7 @@ use std::time::Duration;
 const BIN: &str = env!("CARGO_BIN_EXE_busyholm-hook");
 
 struct Rig {
-    _tmp: tempfile::TempDir,
+    tmp: tempfile::TempDir,
     layout: Layout,
     seen: Receiver<String>,
 }
@@ -48,17 +49,26 @@ fn rig(folder: &str) -> Rig {
         }
     });
     std::fs::write(layout.runtime_path(), format!(r#"{{"v":1,"port":{port},"secret":"secret-path-0123456789","token":"token-header-0123456789"}}"#)).unwrap();
-    Rig { _tmp: tmp, layout, seen }
+    Rig { tmp, layout, seen }
+}
+
+impl Rig {
+    fn root(&self) -> &Path {
+        self.tmp.path()
+    }
+}
+
+fn sources() -> Sources {
+    Sources { shim_binary: BIN.into(), opencode_plugin: String::new() }
 }
 
 fn install(rig: &Rig, shell: Shell, c: Component) {
     let inst = Installer::new(rig.layout.clone()).with_shell(shell);
-    let plan = inst.plan_install(&[c], &Sources { shim_binary: BIN.into(), opencode_plugin: String::new() }).unwrap();
-    inst.apply(&plan).unwrap();
+    inst.apply(&inst.plan_install(&[c], &sources()).unwrap()).unwrap();
 }
 
 /// `cmd /C "<line>"`, as Codex builds it, or `<program> <args> <line>`.
-fn run(shell: &str, line: &str, stdin: &str) -> std::process::Output {
+fn run(rig: &Rig, shell: &str, line: &str, stdin: &str) -> std::process::Output {
     let mut c = match shell {
         "cmd" => Command::new("cmd"),
         "bash" => Command::new(git_bash()),
@@ -69,7 +79,7 @@ fn run(shell: &str, line: &str, stdin: &str) -> std::process::Output {
         "bash" => c.args(["-c", line]),
         _ => c.args(["-NoProfile", "-Command", line]),
     };
-    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = c.current_dir(rig.root()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
     child.wait_with_output().unwrap()
 }
@@ -84,20 +94,27 @@ fn command(rig: &Rig, codex: bool) -> String {
     v.pointer(at).unwrap().as_str().unwrap().to_string()
 }
 
-const FOLDERS: [&str; 3] = ["plain", "Sam O'Neil (Work)", "José"];
+/// The last one runs its text where PowerShell takes the curly quote for the end of a word.
+const FOLDERS: [&str; 5] = ["plain", "Sam O'Neil (Work)", "José", "Sam O’Neil", "x’+(ni pwned)+’"];
+
+fn nothing_ran(rig: &Rig) {
+    assert!(!rig.root().join("pwned").exists(), "a folder name ran as a command");
+}
 
 #[test]
 fn a_codex_hook_arrives_from_cmd_and_from_powershell() {
-    for folder in FOLDERS {
+    let more = ["100%", "sam@host", "a, b; c=d", "#[a]{b}~!+-_)", "日本 ह्"];
+    for folder in FOLDERS.into_iter().chain(more) {
         let rig = rig(folder);
         install(&rig, Shell::GitBash, Component::CodexHooks);
         let line = command(&rig, true);
-        for shell in ["cmd", "powershell"] {
-            let out = run(shell, &line, &json!({ "hook_event_name": "Stop", "session_id": "thr_1", "cwd": "C:\\BHCANARY" }).to_string());
+        for shell in ["cmd", "powershell", "pwsh"] {
+            let out = run(&rig, shell, &line, &json!({ "hook_event_name": "Stop", "session_id": "thr_1", "cwd": "C:\\BHCANARY" }).to_string());
             let said = format!("{folder}, {shell}: {line}\n{}", String::from_utf8_lossy(&out.stderr));
             assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(), "{said}");
             let got = rig.seen.recv_timeout(Duration::from_secs(3)).unwrap_or_else(|_| panic!("nothing arrived: {said}"));
             assert!(got.contains("X-Busyholm-Agent: codex") && got.contains("thr_1") && !got.contains("BHCANARY"), "{got}");
+            nothing_ran(&rig);
         }
     }
 }
@@ -111,24 +128,79 @@ fn the_users_status_line_comes_out_as_before_and_the_limits_arrive() {
         (Shell::GitBash, "bash", r#"powershell -NoProfile -Command "Write-Output 'two words'""#),
         (Shell::PowerShell, "powershell", r#"$t = $input | Out-String; Write-Output "It's $($t.Trim().Length)"; exit 3"#),
         (Shell::PowerShell, "powershell", r#"$t = [Console]::In.ReadToEnd(); Write-Output "It's $($t.Length)"; exit 3"#),
+        // PowerShell 7 has a grammar of its own, and Claude Code prefers it.
+        (Shell::PowerShell, "pwsh", r#"$t = $null ?? [Console]::In.ReadToEnd(); Write-Output "It’s $($t.Length) in $($PSVersionTable.PSVersion)"; exit 3"#),
+        // These stand only at the start of a text, never inside a block.
+        (Shell::PowerShell, "pwsh", "using namespace System.Text; [StringBuilder]::new('two words').ToString(); exit 3 # mine"),
+        (Shell::PowerShell, "pwsh", "param($a = 'two words'); $a; exit 3"),
     ] {
         for folder in FOLDERS {
             let rig = rig(folder);
             std::fs::write(rig.layout.claude_settings(), json!({ "statusLine": { "type": "command", "command": own } }).to_string()).unwrap();
-            let before = run(name, own, &limits);
+            let before = run(&rig, name, own, &limits);
             assert!(!before.stdout.is_empty(), "{own}: {}", String::from_utf8_lossy(&before.stderr));
             install(&rig, shell, Component::ClaudeStatusline);
             let line = command(&rig, false);
-            let out = run(name, &line, &limits);
+            let out = run(&rig, name, &line, &limits);
             assert_eq!(String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&before.stdout), "{folder}: {line}\n{}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(out.status.success(), before.status.success(), "{folder}: {line}");
             let got = rig.seen.recv_timeout(Duration::from_secs(3)).unwrap_or_else(|_| panic!("no limits: {folder}: {line}"));
             assert!(got.contains("\"used_percentage\":12"), "{got}");
 
             // Without the helper (the data folder was deleted by hand) the user's own line still runs, or nothing does.
             std::fs::remove_file(rig.layout.shim_path()).unwrap();
             let alone = if own.contains("$input") { Vec::new() } else { before.stdout };
-            assert_eq!(run(name, &line, &limits).stdout, alone, "{folder}: {line}");
+            assert_eq!(run(&rig, name, &line, &limits).stdout, alone, "{folder}: {line}");
+            nothing_ran(&rig);
         }
+    }
+}
+
+/// Without PowerShell 7 the user's own line runs in the PowerShell of Windows.
+#[test]
+fn the_users_line_runs_in_the_powershell_that_is_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    let saved = tmp.path().join("saved.bak");
+    let own = r#"Write-Output "PowerShell $($PSVersionTable.PSVersion.Major)""#;
+    std::fs::write(&saved, json!({ "type": "command", "command": own }).to_string()).unwrap();
+    let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    let old = std::env::join_paths([system.clone(), system.join("WindowsPowerShell").join("v1.0")]).unwrap();
+    for (path, says) in [(std::env::var_os("PATH").unwrap(), "PowerShell 7"), (old, "PowerShell 5")] {
+        let mut c = Command::new(BIN);
+        c.args(["statusline", "--shell", "powershell", "--prev-file"]).arg(&saved).env("PATH", path).stdin(Stdio::null());
+        let out = c.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), says, "{}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+/// A program that has the file open can save in the time we wait for it. What it saved has to stay.
+#[test]
+fn a_save_while_the_file_is_locked_is_never_overwritten() {
+    // (what is there at the start, what the other program saves)
+    let edit = r#"{"model":"theirs"}"#;
+    for (connected, before) in [(false, Some("{}")), (true, Some("{}")), (true, None)] {
+        let rig = rig("locked");
+        let file = rig.layout.claude_settings();
+        if let Some(text) = before {
+            std::fs::write(&file, text).unwrap();
+        }
+        if connected {
+            install(&rig, Shell::GitBash, Component::ClaudeHooks);
+        }
+        let inst = Installer::new(rig.layout.clone());
+        let plan = if connected { inst.plan_disconnect(&[]) } else { inst.plan_install(&[Component::ClaudeHooks], &sources()) }.unwrap();
+        // Others may read and write it, not replace or remove it (FILE_SHARE_READ and FILE_SHARE_WRITE).
+        let mut theirs = std::fs::OpenOptions::new().read(true).write(true).share_mode(3).open(&file).unwrap();
+        let saver = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            theirs.set_len(0).unwrap();
+            theirs.write_all(edit.as_bytes()).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        });
+        let result = inst.apply(&plan);
+        saver.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), edit, "connected {connected}, {before:?}");
+        assert!(matches!(result, Err(InstallError::ChangedDuringApply { .. })), "{result:?}");
     }
 }
 

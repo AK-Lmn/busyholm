@@ -467,18 +467,22 @@ impl Installer {
     }
 
     /// Disconnect takes out only a line with exactly this text: if it ever changes, the older text has to stay known.
-    fn statusline_command(&self, tag: &str, replaced: Option<(&str, &str)>) -> String {
-        if self.shell == Shell::PowerShell {
-            let q = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    fn statusline_command(&self, shell: Shell, tag: &str, replaced: Option<(&str, &str)>) -> String {
+        if shell == Shell::PowerShell {
+            // PowerShell ends such a word at any of its single quotes, also the curly ones. Doubled, each is itself.
+            let q = |s: &str| {
+                let quote = |c| matches!(c, '\'' | '\u{2018}'..='\u{201b}');
+                format!("'{}'", s.chars().flat_map(|c| std::iter::repeat_n(c, if quote(c) { 2 } else { 1 })).collect::<String>())
+            };
             let shim = q(&path_string(&self.layout.shim_path()));
             let runtime = q(&path_string(&self.layout.runtime_path()));
             let (prev, or_else) = match replaced {
                 // `--shell` says what the saved command was written for.
                 Some((sha, cmd)) => (
                     format!(" --prev-file {} --shell powershell", q(&path_string(&self.layout.backup_path(sha)))),
-                    // A comment ends with the line. PowerShell reads the input itself, before anything runs, when `$input`
-                    // stands anywhere in the text, and then the helper would get none: such a command only runs through it.
-                    if ["$input", "${input}"].iter().any(|v| cmd.to_ascii_lowercase().contains(v)) { String::new() } else { format!(" else {{ {cmd}\n}}") },
+                    // As text, like `eval` below: a `using` line or a `param` cannot stand inside a block. A command with
+                    // `$input` only runs through the helper: here the input would be gone.
+                    if ["$input", "${input}"].iter().any(|v| cmd.to_ascii_lowercase().contains(v)) { String::new() } else { format!(" else {{ Invoke-Expression {} }}", q(cmd)) },
                 ),
                 None => (String::new(), String::new()),
             };
@@ -578,13 +582,13 @@ impl Installer {
             self.plan_config_install(&mut m, &tag, &path, &self.layout.claude_dir, claude, &mut files, &mut recheck)?;
         }
         if want(Component::CodexHooks) {
+            if let Some(e) = self.codex_refusal() {
+                return Err(e);
+            }
             let spec = Spec::Hooks {
                 id: "codex-hooks",
                 tool: InstallTool::Codex,
                 target: InstallTarget::CodexHooks,
-            if let Some(e) = self.codex_refusal() {
-                return Err(e);
-            }
                 state: InstallState::PendingReview,
                 groups: self.codex_groups(&tag),
             };
@@ -670,10 +674,10 @@ impl Installer {
                     parts.push((spec, ch, None));
                 }
                 Spec::Status { .. } => {
-                    let make = |replaced: Option<(&str, &str)>| self.statusline_command(tag, replaced);
+                    let make = |replaced: Option<(&str, &str)>| self.statusline_command(self.shell, tag, replaced);
                     let si = ops::install_statusline(src, doc, &st, tag, &make, path)?;
                     // A wrapper without a record is a copy from another folder. Nothing here can put the user's own back.
-                    let wraps = doc.root.last("statusLine").is_some_and(|(_, m)| src[m.value.start()..m.value.end()].contains("--prev-cmd"));
+                    let wraps = doc.root.last("statusLine").is_some_and(|(_, m)| src[m.value.start()..m.value.end()].contains("--prev-file"));
                     if si.changes.unchanged > 0 && wraps && !m.entries.iter().any(|e| e.target == InstallTarget::ClaudeStatusline) {
                         let detail = "it already has a Busyholm status line around your own that Busyholm has no record of; put your own back in this file first. Nothing was changed";
                         return Err(InstallError::StatusLineUnsupported { path: path.to_path_buf(), detail: detail.into() });
@@ -1083,9 +1087,10 @@ impl Installer {
                     };
                     // A line from a restored file can hold another line of the user, and an edited one their own text.
                     let prev = replaced.as_deref().and_then(ops::statusline_command);
-                    let ours = self.statusline_command(tag, sha.as_deref().zip(prev.as_deref()));
+                    // On Windows it may have been written for the other shell: Git came or went since.
+                    let ours = [self.shell, Shell::GitBash, Shell::PowerShell].map(|shell| self.statusline_command(shell, tag, sha.as_deref().zip(prev.as_deref())));
                     let now = doc.root.last("statusLine").and_then(|(_, m)| ops::statusline_command(&text[m.value.start()..m.value.end()]));
-                    if now != Some(ours) {
+                    if !now.is_some_and(|now| ours.contains(&now)) {
                         kept.push(e.id.clone());
                         kept_notes.push("the status line there is not the one Busyholm recorded and may hold text of your own, so it was left in place; change or remove it in that file, then disconnect again".to_string());
                         continue;
@@ -1838,6 +1843,30 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(windows)]
+    fn every_try_checks_the_file_first() {
+        use std::cell::Cell;
+        let path = Path::new("x");
+        let busy = |code| std::io::Error::from_raw_os_error(code);
+        // The check itself may meet the lock; and a change that shows up between two tries ends them.
+        let (checks, tries) = (Cell::new(0), Cell::new(0));
+        let check = || {
+            checks.set(checks.get() + 1);
+            match checks.get() {
+                1 => Err(io_err(path, busy(32))),
+                2 | 3 => Ok(()),
+                _ => Err(InstallError::ChangedDuringApply { path: path.into() }),
+            }
+        };
+        let refused = fsio::patient(path, check, || {
+            tries.set(tries.get() + 1);
+            Err(busy(5))
+        });
+        assert!(matches!(refused, Err(InstallError::ChangedDuringApply { .. })), "{refused:?}");
+        assert_eq!((checks.get(), tries.get()), (4, 2));
+    }
+
+    #[test]
     fn an_agent_save_after_backup_survives_the_install() {
         let tmp = tempfile::tempdir().unwrap();
         let layout = Layout::from_env_with(tmp.path(), tmp.path().join("data"), &|_| None);
@@ -1871,30 +1900,6 @@ mod tests {
         let inst = Installer::new(layout);
         let install = inst.plan_install(&[Component::CodexHooks], &sources).unwrap();
         let connected = inst.apply(&install).unwrap();
-    #[test]
-    #[cfg(windows)]
-    fn every_try_checks_the_file_first() {
-        use std::cell::Cell;
-        let path = Path::new("x");
-        let busy = |code| std::io::Error::from_raw_os_error(code);
-        // The check itself may meet the lock; and a change that shows up between two tries ends them.
-        let (checks, tries) = (Cell::new(0), Cell::new(0));
-        let check = || {
-            checks.set(checks.get() + 1);
-            match checks.get() {
-                1 => Err(io_err(path, busy(32))),
-                2 | 3 => Ok(()),
-                _ => Err(InstallError::ChangedDuringApply { path: path.into() }),
-            }
-        };
-        let refused = fsio::patient(path, check, || {
-            tries.set(tries.get() + 1);
-            Err(busy(5))
-        });
-        assert!(matches!(refused, Err(InstallError::ChangedDuringApply { .. })), "{refused:?}");
-        assert_eq!((checks.get(), tries.get()), (4, 2));
-    }
-
         let plan = inst.plan_disconnect(&[]).unwrap();
         inst.prepare(&plan).unwrap();
         std::fs::write(&hooks, b"{}").unwrap();

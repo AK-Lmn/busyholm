@@ -5,7 +5,7 @@
 //! busyholm-hook statusline --runtime <abs runtime.json> [--prev-file <abs file>] [--shell powershell] [--owner <tag>]
 //! ```
 //!
-//! Without `--runtime` it is the `runtime.json` in the folder above the helper's own (`<data>/bin`): the installer leaves
+//! On Windows, without `--runtime` it is the `runtime.json` in the folder above the helper's own (`<data>/bin`): the installer leaves
 //! it out where a command line can hold only one quoted path (Codex on Windows).
 //!
 //! `--owner` is only a marker: the installer writes it so it can find its own entries later.
@@ -80,7 +80,7 @@ fn own_runtime() -> Option<PathBuf> {
 }
 
 fn send(args: &Args, body: &[u8], agent: &str, origin: &str, start: Instant) {
-    let Some(path) = args.runtime.clone().or_else(own_runtime) else { return };
+    let Some(path) = args.runtime.clone().or_else(|| own_runtime().filter(|_| cfg!(windows))) else { return };
     let Some(rt) = runtime::load(&path) else { return };
     let _ = net::post(&rt, agent, origin, body, start + NET_BUDGET);
 }
@@ -116,8 +116,9 @@ fn previous_command(path: &PathBuf) -> Option<String> {
     o.get("command")?.as_str().filter(|c| !c.trim().is_empty()).map(str::to_string)
 }
 
-/// The shell Claude Code would have used for the user's own status line: on Windows Git Bash, or PowerShell without it.
-fn shell(command: &str, powershell: bool) -> Command {
+/// The shells Claude Code would have used for the user's own status line, the first that starts: on Windows Git Bash, or
+/// without it PowerShell 7, or the PowerShell of Windows.
+fn shells(command: &str, powershell: bool) -> Vec<Command> {
     #[cfg(windows)]
     {
         // Git Bash puts its own folder on the PATH of what it starts. The `bash.exe` in System32 is another one (WSL), so
@@ -129,13 +130,15 @@ fn shell(command: &str, powershell: bool) -> Command {
             Some(bash) => {
                 let mut c = Command::new(bash);
                 c.arg("-c").arg(command);
-                c
+                vec![c]
             }
-            None => {
-                let mut c = Command::new("powershell.exe");
-                c.args(["-NoProfile", "-NonInteractive", "-Command"]).arg(command);
-                c
-            }
+            None => ["pwsh.exe", "powershell.exe"]
+                .map(|exe| {
+                    let mut c = Command::new(exe);
+                    c.args(["-NoProfile", "-NonInteractive", "-Command"]).arg(command);
+                    c
+                })
+                .into(),
         }
     }
     #[cfg(not(windows))]
@@ -143,7 +146,7 @@ fn shell(command: &str, powershell: bool) -> Command {
         let _ = powershell;
         let mut c = Command::new("sh");
         c.arg("-c").arg(command);
-        c
+        vec![c]
     }
 }
 
@@ -161,8 +164,10 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
 
 /// Run the previous command with the same stdin and pass its stdout through untouched.
 fn run_previous(command: &str, powershell: bool, input: Vec<u8>) -> i32 {
-    let spawned = shell(command, powershell).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn();
-    let Ok(mut child) = spawned else { return 0 };
+    let spawned = shells(command, powershell)
+        .iter_mut()
+        .find_map(|c| c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().ok());
+    let Some(mut child) = spawned else { return 0 };
     if let Some(mut stdin) = child.stdin.take() {
         // Written from a thread so a large input and a large output cannot deadlock.
         thread::spawn(move || {

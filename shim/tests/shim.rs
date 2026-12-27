@@ -630,7 +630,8 @@ fn allowlist_is_a_whitelist_of_fresh_keys() {
 }
 
 
-/// Codex on Windows gets no `--runtime`: the helper lives in `<data>/bin` and finds the file above it.
+/// Codex on Windows gets no `--runtime`: the helper lives in `<data>/bin` and finds the file above it. Elsewhere the
+/// installer always names the file, and without it nothing is sent.
 #[test]
 fn without_a_runtime_argument_the_file_above_its_own_folder_counts() {
     let r = start_receiver(Mode::Ok204);
@@ -642,6 +643,6 @@ fn without_a_runtime_argument_the_file_above_its_own_folder_counts() {
     let mut child = Command::new(&own).args(["hook", "--agent", "codex"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(br#"{"hook_event_name":"Stop","session_id":"s-own"}"#).unwrap();
     assert!(child.wait_with_output().unwrap().stdout.is_empty());
-    let raw = r.seen.recv_timeout(Duration::from_secs(2)).expect("the event");
-    assert!(String::from_utf8_lossy(&raw).contains("s-own"));
+    let raw = r.seen.recv_timeout(Duration::from_secs(2)).ok();
+    assert_eq!(raw.is_some_and(|raw| String::from_utf8_lossy(&raw).contains("s-own")), cfg!(windows));
 }
