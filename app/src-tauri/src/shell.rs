@@ -1138,7 +1138,7 @@ fn history_changed(app: &AppHandle, state: crate::history_link::State) {
     use crate::history_link::State;
     log("history", json!(state));
     let _ = app.emit("bh:history", state);
-    if let (State::Nothing | State::Failed, Some(c)) = (state, app.try_state::<Arc<Core>>()) {
+    if let (State::Nothing { .. } | State::Failed, Some(c)) = (state, app.try_state::<Arc<Core>>()) {
         let _ = c.inner().update_settings(|store| {
             let mut s = store.get().clone();
             s.privacy.history_backfill = false;

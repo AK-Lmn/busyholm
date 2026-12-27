@@ -58,7 +58,7 @@ Before any page script runs, the core sets `window.__BUSYHOLM_BOOT__`:
 | `bh:snapshot` | Snapshot v2 | Coalesced to at most 4 per second; the newest always arrives. |
 | `bh:moment` | Moment v1 | Immediately, never coalesced. |
 | `bh:settings` | Settings v1 | After any settings change. |
-| `bh:history` | `{ state: "off" \| "reading" \| "done" \| "nothing" \| "failed", done?, total?, unread? }` | While the opt-in history import runs, at most twice a second. `done` and `total` count log files and come with `reading`; `unread` comes with `done` and counts the files that could not be read whole. |
+| `bh:history` | `{ state: "off" \| "reading" \| "done" \| "nothing" \| "failed", done?, total?, unread? }` | While the opt-in history import runs, at most twice a second. `done` and `total` count log files and come with `reading`; `unread` comes with `done` and `nothing` and counts the files that could not be read whole. |
 | `bh:world-inputs` | `{ seed, ledger: Ledger v1, choices: Choices v1 }` | When the collector hands over a ledger (its output, or its periodic rewrite of `ledger.json`, checked every 30 s) or `choices.json` changes. Coalesced (bursts within 250 ms become one event) and never repeated when nothing changed. |
 | `bh:strip-fade` | `{ on: bool }` | Strip only. Hover-fade (SPEC 6.3): `on` means fade the scenery to 20%, `off` comes when the cursor leaves the strip or reaches a HitRect: over the bell or whoever waits, the strip never stays faded and takes the click. |
 | `bh:visibility` | `{ visible: bool, reason: "shown" \| "hidden" \| "fullscreen" \| "ambient" \| "occluded" }` | Strip. Render at 0 fps while `visible` is false (SPEC 6.6). |
