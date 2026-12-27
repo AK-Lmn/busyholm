@@ -170,7 +170,9 @@ export class CanvasView implements View {
       };
       pick = defs.filter((d) => want(d.id));
     }
-    this.atlas = buildAtlas(pick, k);
+    // nobody there: no need for residents until the first one comes, which builds a new atlas anyway
+    const noResident = (id: string) => !id.startsWith('res/') && !id.startsWith('hlp/');
+    this.atlas = buildAtlas(pick, k, species.length ? undefined : noResident);
     this.atlasKey = key;
     if (this.sprites) this.sprites.setAtlas(this.atlas);
     else this.sprites = new LitSprites(this.atlas);
