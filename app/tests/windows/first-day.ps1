@@ -82,6 +82,15 @@ public static class BhDay {
     }
     return null;
   }
+  [StructLayout(LayoutKind.Sequential)] struct POINT { public int x, y; }
+  [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int size; public RECT all, work; public uint flags; }
+  [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref POINT p);
+  [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
+  [DllImport("user32.dll")] static extern bool GetMonitorInfoW(IntPtr m, ref MONITORINFO i);
+  // What a window paints, and its display.
+  public static string Paints(IntPtr h) { RECT r; POINT p = new POINT(); GetClientRect(h, out r); ClientToScreen(h, ref p); return p.x + "," + p.y + "," + (p.x + r.r) + "," + (p.y + r.b); }
+  public static string Display(IntPtr h) { MONITORINFO i = new MONITORINFO(); i.size = Marshal.SizeOf(typeof(MONITORINFO)); GetMonitorInfoW(MonitorFromWindow(h, 2), ref i); return i.all.l + "," + i.all.t + "," + i.all.r + "," + i.all.b; }
   // Does the thread of this window still take messages?
   public static bool Answers(IntPtr h) { IntPtr r; return SendMessageTimeout(h, 0, IntPtr.Zero, IntPtr.Zero, 2, 2000, out r) != IntPtr.Zero; }
 }
@@ -97,7 +106,7 @@ $Roaming = Join-Path $Home2 'AppData\Roaming'
 $Data = Join-Path $Roaming 'Busyholm'
 $Claude = Join-Path $Home2 '.claude'
 $Codex = Join-Path $Home2 '.codex'
-$App = Join-Path $OutDir 'app'
+$App = Join-Path $OutDir 'the app'   # the login entry is written without quotation marks
 $Log = Join-Path $OutDir 'app.log'
 foreach ($d in $Roaming, (Join-Path $Home2 'AppData\Local'), "$Claude\projects\p", $App) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
 Copy-Item -LiteralPath $Binary (Join-Path $App 'busyholm.exe')
@@ -297,6 +306,8 @@ $Steps = [ordered]@{
     Mark; Tray-Menu 'Show strip'; $off = Event 'strip_visibility' { param($x) -not $x.visible }; Mark; Tray-Menu 'Show strip'
     Rec 'tray menu: the strip goes and comes back' ([bool]$off -and [bool](Event 'strip_visibility' { param($x) $x.visible }))
     Mark; Tray-Menu 'Start ambient scene'; $open = Event 'ambient' { param($x) $x.open }; Start-Sleep -Seconds 3; Picture 'ambient'
+    $h = [BhDay]::Find($script:Proc.Id, 'Busyholm', [NullString]::Value)
+    Rec 'the scene covers the whole display' ([BhDay]::Paints($h) -eq [BhDay]::Display($h)) "$([BhDay]::Paints($h)) of $([BhDay]::Display($h))"
     Mark; [BhDay]::Keys(0x41); $shut = Event 'ambient' { param($x) -not $x.open }
     Rec 'tray menu: the ambient scene starts, and a key ends it' ([bool]$open -and [bool]$shut -and (Answers))
   }
@@ -315,7 +326,7 @@ $Steps = [ordered]@{
     $entry = Login-Entry; Mark
     $started = ([wmiclass]'Win32_Process').Create($entry, $null, $null)
     $script:Proc = if ($started.ReturnValue -eq 0) { Get-Process -Id $started.ProcessId } else { $null }
-    Rec 'the login entry can be started' ([bool]$script:Proc) "$($started.ReturnValue) $entry"
+    Rec 'the login entry starts this app' ($script:Proc -and $script:Proc.Path -eq $Exe) "$($started.ReturnValue) $entry"
     if ($script:Proc) { Stop-Process -Id $script:Proc.Id -Force; $script:Proc.WaitForExit() }
     Start-App
     $same = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$Data\bin\busyholm-hook.exe")) -eq [Convert]::ToBase64String($bytes)
