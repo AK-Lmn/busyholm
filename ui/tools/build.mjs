@@ -4,7 +4,7 @@
 // esbuild is the art kit's pinned copy (world/art, exactly 0.28.2), so ui adds no dependency.
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
@@ -22,7 +22,7 @@ for (const f of readdirSync(join(src, 'ui'))) if (/\.(js|css|svg)$/.test(f)) cpS
 for (const f of readdirSync(join(src, 'fonts'))) if (/\.(woff2|txt)$/.test(f)) cpSync(join(src, 'fonts', f), join(dist, 'ui', 'fonts', f));
 
 if (!existsSync(esbuildPath)) throw new Error('esbuild not found at ' + esbuildPath + ' (run npm ci in world/art)');
-const { build } = await import(esbuildPath);
+const { build } = await import(pathToFileURL(esbuildPath).href);
 await build({
   entryPoints: { art: join(src, 'bundle', 'art.ts'), grow: join(src, 'bundle', 'grow.ts') },
   bundle: true,

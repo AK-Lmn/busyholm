@@ -39,6 +39,8 @@ test('Settings: off at first, says what it reads, shows how far it is, stops, an
   assert.deepEqual(await saves(p), [true, false]);
   await p.evaluate(() => window.__fake.emit('bh:history', { state: 'nothing' }));
   await says(p, 'nothing was added');
+  await p.evaluate(() => window.__fake.emit('bh:history', { state: 'nothing', unread: 1 }));
+  await says(p, 'nothing was added. 1 log could not be read.');
   await p.evaluate(() => window.__fake.emit('bh:history', { state: 'failed' }));
   await says(p, 'did not finish');
   await p.evaluate((w) => window.__fake.emit('bh:world-inputs', w), imported);
@@ -100,6 +102,19 @@ test('Onboarding: a save that fails is said, and nothing is asked when neither a
   }
   assert.ok(seen.includes('done') && !seen.includes('backfill'), seen.join());
   await q.ctx.close();
+});
+
+test('Onboarding: only on macOS the bell and the waiting residents take clicks', async () => {
+  for (const [os, text] of [['macos', 'Clicks pass through, except on the bell and the residents that wait for you.'], ['windows', 'Clicks pass through.'], ['linux', 'Clicks pass through.']]) {
+    const p = await open('onboarding', { onboarded: false, os });
+    await p.waitForFunction(() => document.documentElement.dataset.obStep === 'welcome');
+    for (let i = 0; i < 8 && (await p.evaluate(() => document.documentElement.dataset.obStep)) !== 'strip'; i++) {
+      await p.click('#ob-next');
+      await p.waitForTimeout(250);
+    }
+    assert.equal(await p.evaluate(() => document.querySelector('input[name="layer"][value="on_top"]').parentElement.querySelector('small').innerText), 'Recommended. ' + text, os);
+    await p.ctx.close();
+  }
 });
 
 test('Details shows the counts of the stone, and nothing without one', async () => {

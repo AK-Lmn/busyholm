@@ -87,3 +87,7 @@ pre.diff:focus-visible { outline-offset: -2px; }
 .ob-dots .dot[data-on="true"] { width: 18px; border-radius: 4px; background: var(--accent-solid); }
 .ob-actions { display: flex; gap: 8px; }
 .ob-actions .btn { min-width: 84px; min-height: 30px; }
+
+/* A part of a sentence that is true on macOS only. */
+.ob-choice label .mac-only { display: inline; }
+:root:not([data-os="macos"]) .ob-choice label .mac-only { display: none; }

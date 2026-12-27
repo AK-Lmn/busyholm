@@ -7,7 +7,7 @@ import { createRenderer, type Renderer, type RendererOptions } from '../browser.
 import type { Choices, Ledger, Moment, Settings, Snapshot, World } from '../../../../contracts/ts/src/types.ts';
 import { grow } from '../../../grow/src/index.ts';
 import { demoTimeline, BASE_DATE } from './demo.ts';
-import { connectSnapshots } from './snapshot-bootstrap.ts';
+import { connectState } from './snapshot-bootstrap.ts';
 import { agentAt } from './agent-at.ts';
 
 /** WP-02 world inputs: the page derives the World itself (the core is Rust and cannot run grow()). */
@@ -118,7 +118,7 @@ export function startPage(surface: 'strip' | 'ambient'): { r: Renderer; now: () 
 
   if (tauri) {
     const on = (name: string, fn: (p: unknown) => void) => tauri.event.listen(name, (e) => fn(e.payload));
-    void connectSnapshots((receive) => on('bh:snapshot', (p) => receive(p as Snapshot)),
+    void connectState<Snapshot>((receive) => on('bh:snapshot', (p) => receive(p as Snapshot)),
       async () => (await invoke('bh_get_snapshot') ?? null) as Snapshot | null, applySnapshot).catch(() => undefined);
     on('bh:moment', (p) => r.pushMoment(p as Moment));
     // World: grow(seed, ledger, choices) in the page (deterministic across V8 and JavaScriptCore, WP-08)
@@ -138,11 +138,13 @@ export function startPage(surface: 'strip' | 'ambient'): { r: Renderer; now: () 
       r.updateSettings({ hemisphere: st?.sky?.hemisphere, skyMode: st?.sky?.mode, species: st?.agents?.species });
     });
     on('bh:strip-fade', (p) => r.setFade(!!(p as { on: boolean }).on));
-    on('bh:visibility', (p) => {
-      const v = !!(p as { visible: boolean }).visible;
-      r.setVisible(v);
-      void invoke('bh_visibility_ack', { visible: v });
-    });
+    // The strip can be hidden before this page listens (made under a fullscreen app, reloaded while hidden), so ask too.
+    void connectState<boolean>((receive) => on('bh:visibility', (p) => receive(!!(p as { visible: boolean }).visible)),
+      async () => (surface === 'strip' ? await invoke('bh_strip_visible') ?? null : null) as boolean | null,
+      (v) => {
+        r.setVisible(v);
+        void invoke('bh_visibility_ack', { visible: v });
+      }).catch(() => undefined);
     on('bh:strip-geometry', (p) => {
       const g = p as { w: number; h: number; scale: number };
       r.resize(g.w, g.h, g.scale);

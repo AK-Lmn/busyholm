@@ -779,16 +779,17 @@ let pastCounts = null;
 function renderHistory() {
   const input = $(idFor("privacy.history_backfill"));
   const files = past.total ? " " + past.done.toLocaleString("en-US") + " of " + past.total.toLocaleString("en-US") + " logs so far." : "";
+  const unread = past.unread ? " " + past.unread.toLocaleString("en-US") + (past.unread === 1 ? " log" : " logs") + " could not be read." : "";
   const done = pastCounts || past.state === "done";
   // What was counted stays: nothing on the island is ever taken away.
   if (done) input.checked = true;
   input.disabled = !!done;
   $(input.id + "-d").textContent = done
-    ? "Done. " + (pastCounts ? M.historyText(pastCounts) + " are on the Founders' Stone." : "") + (past.unread ? " " + past.unread.toLocaleString("en-US") + (past.unread === 1 ? " log" : " logs") + " could not be read." : "")
+    ? "Done. " + (pastCounts ? M.historyText(pastCounts) + " are on the Founders' Stone." : "") + unread
     : past.state === "reading"
       ? "Reading in the background." + files + " Switch it off to stop; then nothing is kept."
       : past.state === "nothing"
-        ? "There was no finished turn in the logs of those 30 days, so nothing was added."
+        ? "There was no finished turn in the logs of those 30 days, so nothing was added." + unread
         : past.state === "failed"
           ? "The import did not finish, so nothing was added. Switch it on to try again."
           : HISTORY;

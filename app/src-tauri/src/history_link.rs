@@ -27,8 +27,8 @@ pub enum State {
     Reading { done: u32, total: u32 },
     /// `unread` files could not be read whole. Known until the app quits; the ledger has no place for it.
     Done { unread: u32 },
-    /// The logs held no finished turn.
-    Nothing,
+    /// The logs held no finished turn, or `unread` of them could not be read whole.
+    Nothing { unread: u32 },
     Failed,
 }
 
@@ -130,9 +130,9 @@ impl HistoryLink {
             }));
             match counted {
                 _ if stop.load(Ordering::Relaxed) => {}
-                Ok(Some((days, 0))) if days.is_empty() => say(State::Nothing),
+                Ok(Some((days, unread))) if days.is_empty() => say(State::Nothing { unread }),
                 // Done is what the saved ledger says, not this thread.
-                Ok(Some((days, unread))) if !days.is_empty() => {
+                Ok(Some((days, unread))) => {
                     me.change(|i| if Arc::ptr_eq(&i.stop, &stop) { i.unread = unread; });
                     if !sink(days) {
                         say(State::Failed);
@@ -225,8 +225,8 @@ mod tests {
     #[test]
     fn no_turns_and_a_crash_end_it_until_the_user_asks_again() {
         for (reader, end) in [
-            (Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| Some((LedgerDays::new(), 0u32))) as Reader, State::Nothing),
-            (Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| Some((LedgerDays::new(), 3u32))) as Reader, State::Failed),
+            (Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| Some((LedgerDays::new(), 0u32))) as Reader, State::Nothing { unread: 0 }),
+            (Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| Some((LedgerDays::new(), 3u32))) as Reader, State::Nothing { unread: 3 }),
             (Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| -> Option<(LedgerDays, u32)> { panic!("invented") }) as Reader, State::Failed),
         ] {
             let (l, wait) = link();

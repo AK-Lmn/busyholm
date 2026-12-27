@@ -196,6 +196,20 @@ fn a_subagents_copies_do_not_take_the_turns_of_the_session() {
 }
 
 #[test]
+fn a_codex_fork_does_not_take_the_turns_of_its_origin() {
+    let h = Home::new("fork");
+    let turn = |n: u32, id: &str| [codex(&format!("2026-10-11T09:{n:02}:00.000Z"), "task_started", id), codex(&format!("2026-10-11T09:{:02}:00.000Z", n + 1), "task_complete", id)];
+    let origin: Vec<String> = [header("2026-10-11T09:00:00.000Z", "")].into_iter().chain(turn(1, "t1")).chain(turn(3, "t2")).collect();
+    let mut fork = vec![header("2026-10-11T09:10:00.000Z", r#","parent_thread_id":"p""#)];
+    fork.extend(origin.iter().cloned().chain(turn(11, "own")));
+    // The names start with the time a file was made, and a folder is read by name. Written in the other order here.
+    h.write("codex/sessions/2026/10/11/rollout-2026-10-11T09-10-00-aaaa.jsonl", &fork);
+    h.write("codex/sessions/2026/10/11/rollout-2026-10-11T09-00-00-bbbb.jsonl", &origin);
+    let [turns, _, _, _, sub] = numbers(&h.read(), "2026-10-11", Tool::Codex);
+    assert_eq!((turns, sub), (2, 1));
+}
+
+#[test]
 fn a_file_that_cannot_be_read_is_counted_and_the_rest_stays() {
     let h = Home::new("unread");
     for n in ["a", "b", "c"] { h.write(&format!("claude/projects/-invented/{n}.jsonl"), &[user("2026-10-10T10:00:00.000Z"), answer("2026-10-10T10:05:00.000Z", n, END)]); }
