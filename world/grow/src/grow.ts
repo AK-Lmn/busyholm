@@ -102,7 +102,8 @@ export function grow(seed: number, ledger: Ledger, choices: Choices, options: Gr
     if (entries.length > 0) end = Math.max(end, entries[entries.length - 1]!.n);
     if (hooksDay !== null) end = Math.max(end, hooksDay);
   }
-  // An import after quiet days is a later day to fold to, but it says nothing about activity: the streak stays as it was.
+  // An import after quiet days is a later day to fold to, but it says nothing about activity: the streak and the building
+  // site stay as they were shown until something new is counted.
   const lastKnown = end;
   if (options.asOfDay === undefined && ledger.backfill !== null) end = Math.max(end, Math.floor(ledger.backfill.imported_at / 86_400_000));
 
@@ -140,6 +141,7 @@ export function grow(seed: number, ledger: Ledger, choices: Choices, options: Gr
   let activeDays = 0;
   let streak = 0;
   let shownStreak = 0;
+  let shownSite: ProgressionStructureId | null = null;
   let restInWeek = 0;
   let week = weekStart(start);
   let progressionComplete = 0;
@@ -240,11 +242,16 @@ export function grow(seed: number, ledger: Ledger, choices: Choices, options: Gr
     for (const { e } of todays) if (e.kind === "build_order") latestOrder = effectiveOrder(e.order);
     orderInForce = latestOrder;
 
+    if (d === lastKnown && target !== null) {
+      const b = builds.get(target)!;
+      if (b.planks + b.stone > 0) shownSite = target;
+    }
     skippedOnLastDay = skipped;
     finishedActiveAtEnd = finishedActive;
   }
 
   // ---- Output.
+  if (shownSite !== null && builds.get(shownSite)!.completedDay === null) target = shownSite;
   const structures: WorldStructure[] = [];
   structures.push({ id: "campfire", status: "complete", stage: STAGES, progress: 1, completed_day: dayString(founded) });
   structures.push({ id: "tent", status: "complete", stage: STAGES, progress: 1, completed_day: dayString(founded) });

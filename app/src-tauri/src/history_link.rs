@@ -225,8 +225,8 @@ mod tests {
     #[test]
     fn no_turns_and_a_crash_end_it_until_the_user_asks_again() {
         for (reader, end) in [
-            (Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| Some((LedgerDays::new(), 0))) as Reader, State::Nothing),
-            (Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| Some((LedgerDays::new(), 3))) as Reader, State::Failed),
+            (Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| Some((LedgerDays::new(), 0u32))) as Reader, State::Nothing),
+            (Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| Some((LedgerDays::new(), 3u32))) as Reader, State::Failed),
             (Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| -> Option<(LedgerDays, u32)> { panic!("invented") }) as Reader, State::Failed),
         ] {
             let (l, wait) = link();
