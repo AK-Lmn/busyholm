@@ -43,6 +43,10 @@ test('Settings: off at first, says what it reads, shows how far it is, stops, an
   await says(p, 'did not finish');
   await p.evaluate((w) => window.__fake.emit('bh:world-inputs', w), imported);
   await says(p, TEXT);
+  await p.evaluate(() => window.__fake.emit('bh:history', { state: 'done', unread: 0 }));
+  assert.doesNotMatch(await p.textContent('#c-privacy-history_backfill-d'), /could not be read/);
+  await p.evaluate(() => window.__fake.emit('bh:history', { state: 'done', unread: 2 }));
+  await says(p, TEXT + " are on the Founders' Stone. 2 logs could not be read.");
   assert.equal(await p.isDisabled(SWITCH), true, 'what stands on the island is never taken away');
   assert.equal(await p.isChecked(SWITCH), true);
   assert.deepEqual(await axe(p), []);

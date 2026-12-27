@@ -14,8 +14,8 @@ use busyholm_contracts::Ledger;
 use serde::Serialize;
 
 /// Counts the days before the first one in the ledger (`None`: before today). It reports files done and files in all,
-/// and gives `None` when it was told to stop.
-pub type Reader = Arc<dyn Fn(Option<&str>, &AtomicBool, &mut dyn FnMut(u32, u32)) -> Option<LedgerDays> + Send + Sync>;
+/// and gives the counts with the number of files it could not read whole, or `None` when it was told to stop.
+pub type Reader = Arc<dyn Fn(Option<&str>, &AtomicBool, &mut dyn FnMut(u32, u32)) -> Option<(LedgerDays, u32)> + Send + Sync>;
 /// Hands the counts to the running collector. False when it is gone.
 pub type Sink = Arc<dyn Fn(LedgerDays) -> bool + Send + Sync>;
 
@@ -25,7 +25,8 @@ pub type Sink = Arc<dyn Fn(LedgerDays) -> bool + Send + Sync>;
 pub enum State {
     Off,
     Reading { done: u32, total: u32 },
-    Done,
+    /// `unread` files could not be read whole. Known until the app quits; the ledger has no place for it.
+    Done { unread: u32 },
     /// The logs held no finished turn.
     Nothing,
     Failed,
@@ -39,6 +40,7 @@ struct Inner {
     ledger: Option<(bool, Option<String>)>,
     /// Stops the reader that `state` speaks of. Every reader has its own.
     stop: Arc<AtomicBool>,
+    unread: u32,
 }
 
 #[derive(Clone)]
@@ -50,7 +52,7 @@ pub struct HistoryLink {
 impl HistoryLink {
     /// `tell` hears every new state, at most twice a second while reading.
     pub fn new(tell: impl Fn(State) + Send + Sync + 'static) -> Self {
-        let inner = Inner { wanted: false, state: State::Off, collector: None, ledger: None, stop: Arc::default() };
+        let inner = Inner { wanted: false, state: State::Off, collector: None, ledger: None, stop: Arc::default(), unread: 0 };
         HistoryLink { inner: Arc::new(Mutex::new(inner)), tell: Arc::new(tell) }
     }
 
@@ -81,7 +83,7 @@ impl HistoryLink {
             match (&i.ledger, &i.collector) {
                 (Some((true, _)), _) => {
                     i.stop.store(true, Ordering::Relaxed);
-                    i.state = State::Done;
+                    i.state = State::Done { unread: i.unread };
                 }
                 (Some((_, first)), Some((reader, sink))) if i.wanted => {
                     if !reading {
@@ -128,9 +130,10 @@ impl HistoryLink {
             }));
             match counted {
                 _ if stop.load(Ordering::Relaxed) => {}
-                Ok(Some(days)) if days.is_empty() => say(State::Nothing),
+                Ok(Some((days, 0))) if days.is_empty() => say(State::Nothing),
                 // Done is what the saved ledger says, not this thread.
-                Ok(Some(days)) => {
+                Ok(Some((days, unread))) if !days.is_empty() => {
+                    me.change(|i| if Arc::ptr_eq(&i.stop, &stop) { i.unread = unread; });
                     if !sink(days) {
                         say(State::Failed);
                     }
@@ -168,7 +171,7 @@ mod tests {
         });
         (l, move |want| while rx.recv_timeout(Duration::from_secs(5)).expect("the state comes") != want {})
     }
-    fn until_stopped(stop: &AtomicBool) -> Option<LedgerDays> {
+    fn until_stopped(stop: &AtomicBool) -> Option<(LedgerDays, u32)> {
         while !stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -181,7 +184,7 @@ mod tests {
         let (sent, got) = mpsc::channel();
         let (r, sent) = (reads.clone(), Mutex::new(sent));
         let (l, wait) = link();
-        l.attach(Arc::new(move |first, _, _| { r.lock().unwrap().push(first.map(str::to_owned)); Some(some_days()) }), Arc::new(move |d| sent.lock().unwrap().send(d).is_ok()));
+        l.attach(Arc::new(move |first, _, _| { r.lock().unwrap().push(first.map(str::to_owned)); Some((some_days(), 2)) }), Arc::new(move |d| sent.lock().unwrap().send(d).is_ok()));
         l.ledger(&ledger(false, Some("2026-10-14")));
         std::thread::sleep(Duration::from_millis(50));
         assert!(reads.lock().unwrap().is_empty());
@@ -192,13 +195,13 @@ mod tests {
         assert!(matches!(l.state(), State::Reading { .. }), "done is what the saved ledger says");
         l.ledger(&ledger(false, Some("2026-10-14")));
         l.ledger(&ledger(true, Some("2026-10-14")));
-        wait(State::Done);
+        wait(State::Done { unread: 2 });
         l.want(false);
         l.want(true);
         l.ledger(&ledger(true, None));
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(*reads.lock().unwrap(), [Some("2026-10-14".to_string())]);
-        assert_eq!(l.state(), State::Done);
+        assert_eq!(l.state(), State::Done { unread: 2 });
     }
 
     #[test]
@@ -222,8 +225,9 @@ mod tests {
     #[test]
     fn no_turns_and_a_crash_end_it_until_the_user_asks_again() {
         for (reader, end) in [
-            (Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| Some(LedgerDays::new())) as Reader, State::Nothing),
-            (Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| -> Option<LedgerDays> { panic!("invented") }) as Reader, State::Failed),
+            (Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| Some((LedgerDays::new(), 0))) as Reader, State::Nothing),
+            (Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| Some((LedgerDays::new(), 3))) as Reader, State::Failed),
+            (Arc::new(|_: Option<&str>, _: &AtomicBool, _: &mut dyn FnMut(u32, u32)| -> Option<(LedgerDays, u32)> { panic!("invented") }) as Reader, State::Failed),
         ] {
             let (l, wait) = link();
             l.attach(reader, Arc::new(|_| true));

@@ -30,7 +30,7 @@ impl Home {
     }
     fn read(&self) -> LedgerDays { self.read_with(&Fsx::real(), 0) }
     fn read_with(&self, fsx: &Fsx, offset: i32) -> LedgerDays {
-        read(fsx, &self.roots(), Arc::new(FixedCalendar(offset)), UNTIL, &AtomicBool::new(false), Duration::ZERO, &mut |_, _| {}).unwrap()
+        read(fsx, &self.roots(), Arc::new(FixedCalendar(offset)), UNTIL, &AtomicBool::new(false), Duration::ZERO, &mut |_, _| {}).unwrap().0
     }
 }
 
@@ -181,6 +181,29 @@ fn it_opens_only_transcripts_and_rollouts_and_changes_nothing() {
         let file = path.extension().is_some();
         assert!(!file || path.ends_with("one.jsonl") || path.ends_with("rollout-1.jsonl"), "touched {path:?}");
     }
+}
+
+#[test]
+fn a_subagents_copies_do_not_take_the_turns_of_the_session() {
+    let h = Home::new("aside");
+    let main: Vec<String> = (0..3).flat_map(|i| [user(&format!("2026-10-10T1{i}:00:00.000Z")), answer(&format!("2026-10-10T1{i}:05:00.000Z"), &format!("m{i}"), END)]).collect();
+    let mut copy = main.clone();
+    copy.extend([user("2026-10-10T13:00:00.000Z"), answer("2026-10-10T13:01:00.000Z", "own", END)]);
+    h.write("claude/projects/-invented/s1.jsonl", &main);
+    // Its folder comes before `s1.jsonl` in every listing.
+    h.write("claude/projects/-invented/s1/subagents/agent-aside.jsonl", &copy);
+    assert_eq!(numbers(&h.read(), "2026-10-10", Tool::Claude), [3, 0, 1, 900, 1]);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_counted_and_the_rest_stays() {
+    let h = Home::new("unread");
+    for n in ["a", "b", "c"] { h.write(&format!("claude/projects/-invented/{n}.jsonl"), &[user("2026-10-10T10:00:00.000Z"), answer("2026-10-10T10:05:00.000Z", n, END)]); }
+    let gone = h.0.join("claude/projects/-invented/b.jsonl");
+    let (days, unread) = read(&Fsx::real(), &h.roots(), Arc::new(FixedCalendar(0)), UNTIL, &AtomicBool::new(false), Duration::ZERO, &mut |done, _| {
+        if done == 1 { fs::remove_file(&gone).unwrap(); }
+    }).unwrap();
+    assert_eq!((numbers(&days, "2026-10-10", Tool::Claude)[0], unread), (2, 1));
 }
 
 #[test]

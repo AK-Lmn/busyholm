@@ -101,8 +101,10 @@ export function grow(seed: number, ledger: Ledger, choices: Choices, options: Gr
     if (liveDays.length > 0) end = Math.max(end, liveDays[liveDays.length - 1]!);
     if (entries.length > 0) end = Math.max(end, entries[entries.length - 1]!.n);
     if (hooksDay !== null) end = Math.max(end, hooksDay);
-    if (ledger.backfill !== null) end = Math.max(end, Math.floor(ledger.backfill.imported_at / 86_400_000));
   }
+  // An import after quiet days is a later day to fold to, but it says nothing about activity: the streak stays as it was.
+  const lastKnown = end;
+  if (options.asOfDay === undefined && ledger.backfill !== null) end = Math.max(end, Math.floor(ledger.backfill.imported_at / 86_400_000));
 
   // ---- History backfill: the same daily curves, summed, then capped (SPEC 4.5).
   const backfill = ledger.backfill === null ? null : aggregateDays(ledger.backfill.days);
@@ -137,6 +139,7 @@ export function grow(seed: number, ledger: Ledger, choices: Choices, options: Gr
   let lifetimeTurns = 0;
   let activeDays = 0;
   let streak = 0;
+  let shownStreak = 0;
   let restInWeek = 0;
   let week = weekStart(start);
   let progressionComplete = 0;
@@ -166,6 +169,7 @@ export function grow(seed: number, ledger: Ledger, choices: Choices, options: Gr
       restInWeek++;
       if (restInWeek > STREAK_REST_DAYS_PER_WEEK) streak = 0;
     }
+    if (d <= lastKnown) shownStreak = streak;
     const seenBeforeToday: readonly Tool[] = toolsSeen.slice();
     if (agg !== undefined) {
       add(stock, earned, plankHalves(agg), stoneHalves(agg), seedHalves(active, streak));
@@ -289,7 +293,7 @@ export function grow(seed: number, ledger: Ledger, choices: Choices, options: Gr
     stats: {
       lifetime_turns: lifetimeTurns,
       active_days: Math.min(COUNT_MAX, activeDays),
-      streak_days: Math.min(COUNT_MAX, streak),
+      streak_days: Math.min(COUNT_MAX, shownStreak),
       tools_seen: toolsSeen,
     },
     founders_stone: stone,

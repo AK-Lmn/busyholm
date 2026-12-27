@@ -109,3 +109,27 @@ test("an old island keeps every building, its look and its day when a history is
   }
   assert.ok(changed > 20, `the materials built something in ${changed} cases`);
 });
+
+// The pages call grow() without a day, so the world stands at the last activity until something new is counted.
+test("an import after quiet days makes nothing look worse, as the pages show it", () => {
+  let hadStreak = 0;
+  for (let i = 0; i < 1000; i++) {
+    const c = genCase(0x1ed, i);
+    const old = { ...clone(c.ledger), backfill: null };
+    const before = grow(c.seed, old, c.choices);
+    const counts = { ...big, turns: 12, working_seconds: 9000, sessions: 2 };
+    const day = dayNumber(before.as_of_day) + (i % 15);
+    const after = grow(c.seed, { ...old, backfill: { imported_at: day * 86_400_000 + 43_200_000, days: { "2020-01-01": { claude: counts } } } }, c.choices);
+    assert.deepEqual(after.stats, before.stats, `case ${i}`);
+    assert.deepEqual(after.decorations, before.decorations, `case ${i}`);
+    assert.deepEqual(after.milestones, before.milestones, `case ${i}`);
+    for (const s of before.structures) {
+      const now = after.structures.find((x) => x.id === s.id)!;
+      if (s.status === "complete") assert.deepEqual(now, s, `case ${i}: ${s.id}`);
+      assert.ok(now.progress >= s.progress && now.stage >= s.stage, `case ${i}: ${s.id}`);
+      if (s.status === "building") assert.ok(now.status === "building" || now.status === "complete", `case ${i}: ${s.id} is ${now.status}`);
+    }
+    if (before.stats.streak_days > 0 && i % 15 > 3) hadStreak++;
+  }
+  assert.ok(hadStreak > 50, `${hadStreak} islands had a streak and quiet days`);
+});

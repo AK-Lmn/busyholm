@@ -784,7 +784,7 @@ function renderHistory() {
   if (done) input.checked = true;
   input.disabled = !!done;
   $(input.id + "-d").textContent = done
-    ? "Done. " + (pastCounts ? M.historyText(pastCounts) + " are on the Founders' Stone." : "")
+    ? "Done. " + (pastCounts ? M.historyText(pastCounts) + " are on the Founders' Stone." : "") + (past.unread ? " " + past.unread.toLocaleString("en-US") + (past.unread === 1 ? " log" : " logs") + " could not be read." : "")
     : past.state === "reading"
       ? "Reading in the background." + files + " Switch it off to stop; then nothing is kept."
       : past.state === "nothing"
