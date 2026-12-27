@@ -175,6 +175,10 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: ./app/tests/windows/ambient.ps1 -Binary app/src-tauri/target/debug/busyholm.exe -OutDir "$env:RUNNER_TEMP/ambient"
+      - name: The strip after a change of the scaling
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./app/tests/windows/rescale.ps1 -Binary app/src-tauri/target/debug/busyholm.exe -OutDir "$env:RUNNER_TEMP/rescale"
       - name: The strip at 150%
         if: ${{ !cancelled() }}
         shell: pwsh
