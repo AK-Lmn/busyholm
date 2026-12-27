@@ -79,19 +79,40 @@ fn ms_of(t: io::Result<std::time::SystemTime>) -> u64 {
 }
 
 #[cfg(unix)]
-fn id_of(m: &fs::Metadata) -> FileId {
+fn id_at(_path: &Path, m: &fs::Metadata) -> io::Result<FileId> {
     use std::os::unix::fs::MetadataExt;
-    FileId { dev: m.dev(), ino: m.ino() }
+    Ok(FileId { dev: m.dev(), ino: m.ino() })
 }
 
-#[cfg(not(unix))]
-fn id_of(m: &fs::Metadata) -> FileId {
-    // No inode through std on this platform: the creation time stands in for it.
-    FileId { dev: 0, ino: ms_of(m.created()) }
+#[cfg(unix)]
+fn id_of(f: &fs::File) -> io::Result<FileId> {
+    id_at(Path::new(""), &f.metadata()?)
 }
 
-fn meta_of(m: &fs::Metadata) -> FileMeta {
-    FileMeta { len: m.len(), id: id_of(m), mtime_ms: ms_of(m.modified()) }
+/// The creation time cannot stand in for a file number: Windows gives a file that takes the name of one that just went
+/// away the creation time of that one.
+#[cfg(windows)]
+fn id_at(path: &Path, _m: &fs::Metadata) -> io::Result<FileId> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000; // folders can be opened too
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000; // the link itself, not what it points to
+    id_of(&fs::OpenOptions::new().access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(path)?)
+}
+
+#[cfg(windows)]
+fn id_of(f: &fs::File) -> io::Result<FileId> {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandle(file: *mut std::ffi::c_void, info: *mut [u32; 13]) -> i32;
+    }
+    // BY_HANDLE_FILE_INFORMATION is 13 u32: 7 is the volume, 11 and 12 are the file number.
+    let mut info = [0u32; 13];
+    // SAFETY: `f` owns a live handle and `info` has the size of the structure and is writable for the call.
+    if unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(FileId { dev: u64::from(info[7]), ino: (u64::from(info[11]) << 32) | u64::from(info[12]) })
 }
 
 impl Fsx {
@@ -139,7 +160,7 @@ impl Fsx {
         if m.file_type().is_symlink() {
             return Err(not_regular());
         }
-        Ok(meta_of(&m))
+        Ok(FileMeta { len: m.len(), id: id_at(path, &m)?, mtime_ms: ms_of(m.modified()) })
     }
 
     /// Reads `[offset, offset+len)` of a regular, non-symlink file; fewer bytes at EOF.
@@ -149,9 +170,10 @@ impl Fsx {
         if !before.file_type().is_file() {
             return Err(not_regular());
         }
+        let expected = id_at(path, &before)?;
         let mut f = fs::File::open(path)?;
         // The file we opened must be the file we checked (a symlink swapped in between fails here).
-        if id_of(&f.metadata()?) != id_of(&before) {
+        if id_of(&f)? != expected {
             return Err(not_regular());
         }
         f.seek(SeekFrom::Start(offset))?;

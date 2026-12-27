@@ -39,8 +39,9 @@ function setup(port = 48123) {
 test("M7: a runtime path that never yields data (a FIFO) cannot block the plugin or its host", () => {
   const dir = mkdtempSync(join(tmpdir(), "bh-fifo-"));
   const fifo = join(dir, "runtime.json");
+  if (process.platform === "win32") return; // Git brings a mkfifo, but Node cannot open what it makes
   const made = spawnSync("mkfifo", [fifo]);
-  if (made.status !== 0) return; // no mkfifo here (Windows)
+  if (made.status !== 0) return;
   const script = `
     const m = await import(${JSON.stringify(join(here, "..", "busyholm.js"))});
     const hooks = await m.default.server({}, { runtimeFile: ${JSON.stringify(fifo)}, transport: () => Promise.resolve({ ok: true, status: 204 }) });

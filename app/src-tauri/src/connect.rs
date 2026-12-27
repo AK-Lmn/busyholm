@@ -451,7 +451,7 @@ mod tests {
         let d = shim_candidates(None, exe.clone(), true);
         assert_eq!(d.len(), 3);
         assert!(d[1].ends_with(format!("target/debug/busyholm-hook{}", std::env::consts::EXE_SUFFIX)));
-        assert!(d[2].to_string_lossy().contains("target/release"));
+        assert!(d[2].ends_with(format!("target/release/busyholm-hook{}", std::env::consts::EXE_SUFFIX)));
         assert_eq!(shim_candidates(Some("/x/hook".into()), exe.clone(), true), vec![PathBuf::from("/x/hook")], "an override stands alone");
         assert_eq!(shim_candidates(Some(String::new()), exe, false).len(), 1, "an empty override is ignored");
         assert!(shim_candidates(None, None, false).is_empty());

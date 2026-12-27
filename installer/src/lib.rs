@@ -264,8 +264,35 @@ impl Plan {
 // the installer
 // ---------------------------------------------------------------------------------------------
 
+/// What runs the command lines we write (a status line, a Codex hook).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shell {
+    /// `sh`: macOS and Linux.
+    Posix,
+    /// Windows with Git Bash, which Claude Code uses for a status line when it finds it.
+    GitBash,
+    /// Windows without it: Claude Code uses PowerShell.
+    PowerShell,
+}
+
+impl Shell {
+    /// Looks for Git Bash where Claude Code does: its own variable, beside `git` on the PATH, the usual folders.
+    fn detect() -> Shell {
+        if !cfg!(windows) {
+            return Shell::Posix;
+        }
+        let dir = |k: &str| std::env::var_os(k).map(PathBuf::from);
+        let beside_git = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).find(|d| d.join("git.exe").is_file()));
+        let found = dir("CLAUDE_CODE_GIT_BASH_PATH").is_some_and(|p| p.is_file())
+            || beside_git.and_then(|d| Some(d.parent()?.join("bin"))).is_some_and(|d| d.join("bash.exe").is_file())
+            || [("ProgramFiles", "Git"), ("LOCALAPPDATA", "Programs\\Git")].iter().any(|(k, git)| dir(k).is_some_and(|d| d.join(git).join("bin").join("bash.exe").is_file()));
+        if found { Shell::GitBash } else { Shell::PowerShell }
+    }
+}
+
 pub struct Installer {
     pub layout: Layout,
+    shell: Shell,
     clock: Box<dyn Fn() -> u64>,
 }
 
@@ -310,7 +337,11 @@ enum Spec {
 
 impl Installer {
     pub fn new(layout: Layout) -> Installer {
-        Installer { layout, clock: Box::new(now_ms) }
+        Installer { layout, shell: Shell::detect(), clock: Box::new(now_ms) }
+    }
+    pub fn with_shell(mut self, shell: Shell) -> Installer {
+        self.shell = shell;
+        self
     }
     pub fn with_clock(mut self, clock: Box<dyn Fn() -> u64>) -> Installer {
         self.clock = clock;
@@ -381,16 +412,26 @@ impl Installer {
 
     /// Codex: shell form (Codex has no `args` field), so every word is quoted. Codex trusts hooks by hash, so
     /// this text is deterministic for a given install.
+    fn codex_command(&self, tag: &str) -> String {
+        let shim = path_string(&self.layout.shim_path());
+        if self.shell == Shell::Posix {
+            let words = std::iter::once(shim).chain(self.hook_args("codex", tag));
+            return words.map(|w| fsio::shell_quote(&w)).collect::<Vec<_>>().join(" ");
+        }
+        // On Windows, Codex uses PowerShell or cmd. This runs in both, also with a space or a bracket in the path, but only
+        // with a single pair of quotes: so the helper finds the runtime file by itself, in the folder above its own.
+        format!("cmd /c \"{shim}\" hook --agent codex --owner {tag}")
+    }
+
     fn codex_groups(&self, tag: &str) -> Vec<(String, J)> {
-        let shim = fsio::shell_quote(&path_string(&self.layout.shim_path()));
-        let rest = self.hook_args("codex", tag).iter().map(|w| fsio::shell_quote(w)).collect::<Vec<_>>().join(" ");
+        let command = self.codex_command(tag);
         CODEX_EVENTS
             .iter()
             .map(|ev| {
                 let short = matches!(*ev, "SessionEnd" | "Interrupt");
                 let handler = J::Obj(vec![
                     ("type".into(), J::Str("command".into())),
-                    ("command".into(), J::Str(format!("{shim} {rest}"))),
+                    ("command".into(), J::Str(command.clone())),
                     ("async".into(), J::Bool(true)),
                     ("timeout".into(), J::Num(if short { "3" } else { "5" }.into())),
                 ]);
@@ -400,6 +441,20 @@ impl Installer {
     }
 
     fn statusline_command(&self, tag: &str, replaced: Option<(&str, &str)>) -> String {
+        if self.shell == Shell::PowerShell {
+            let q = |s: &str| format!("'{}'", s.replace('\'', "''"));
+            let shim = q(&path_string(&self.layout.shim_path()));
+            let runtime = q(&path_string(&self.layout.runtime_path()));
+            let (prev, or_else) = match replaced {
+                // `--shell` says what the saved command was written for.
+                Some((sha, cmd)) => (
+                    format!(" --prev-file {} --shell powershell", q(&path_string(&self.layout.backup_path(sha)))),
+                    format!(" else {{ Invoke-Expression {} }}", q(cmd)),
+                ),
+                None => (String::new(), String::new()),
+            };
+            return format!("if (Test-Path -LiteralPath {shim}) {{ & {shim} statusline --runtime {runtime}{prev} --owner {tag} }}{or_else}");
+        }
         let shim = fsio::shell_quote(&path_string(&self.layout.shim_path()));
         let mut parts = vec![
             shim.clone(),

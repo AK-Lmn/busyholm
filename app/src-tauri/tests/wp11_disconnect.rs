@@ -12,6 +12,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// A path in a sentence is written the way of this system.
+fn native(text: &str) -> String {
+    if cfg!(windows) { text.replace('/', "\\") } else { text.to_string() }
+}
+
 const ALL: [Part; 4] = [Part::ClaudeHooks, Part::ClaudeStatusline, Part::CodexHooks, Part::OpencodePlugin];
 const SHIM_BYTES: &[u8] = b"#!/bin/sh\n# fixed stand-in for busyholm-hook (WP-11 tests)\nexit 0\n";
 const CODEX_CONFIG: &[u8] = b"model = \"stand-in\"\n\n[projects]\n# synthetic config.toml: Busyholm must never touch it\n";
@@ -487,7 +492,7 @@ fn f2_a_missing_tool_folder_is_unavailable_and_refused_in_a_plain_sentence() {
     assert!(!part(&st, Part::CodexHooks).available);
     assert!(part(&st, Part::ClaudeHooks).available && part(&st, Part::OpencodePlugin).available);
     let err = c.preview_connect(&[Part::ClaudeHooks, Part::CodexHooks]).expect_err("Codex is not installed here");
-    assert!(err.contains("~/.codex"), "the message names the folder with ~: {err}");
+    assert!(err.contains(&native("~/.codex")), "the message names the folder with ~: {err}");
     assert!(!err.contains(e.home.to_str().unwrap()), "the home path must not appear: {err}");
     assert!(!e.settings().exists() && !e.layout.manifest_path().exists(), "nothing was written");
 }
@@ -518,7 +523,7 @@ fn preview_describes_files_with_home_shown_as_tilde_and_writes_nothing() {
     assert!(codex.creates && !codex.deletes);
     let plugin = by("busyholm.js");
     assert!(plugin.creates);
-    let shim = by("busyholm-hook");
+    let shim = by(&format!("busyholm-hook{}", std::env::consts::EXE_SUFFIX));
     assert!(shim.creates && shim.path.starts_with("~/Library/Application Support/Busyholm"), "{}", shim.path);
     for f in &pv.files {
         assert!(f.path.starts_with("~/"), "{}", f.path);
@@ -581,7 +586,7 @@ fn a_file_busyholm_did_not_write_in_the_plugin_slot_is_left_alone() {
     std::fs::write(&slot, b"// somebody else's plugin\n").unwrap();
     let mut c = e.connector();
     let err = c.preview_connect(&[Part::OpencodePlugin]).expect_err("must not overwrite a foreign file");
-    assert!(err.contains("~/.config/opencode"), "{err}");
+    assert!(err.contains(&native("~/.config/opencode")), "{err}");
     assert_eq!(std::fs::read(&slot).unwrap(), b"// somebody else's plugin\n");
 }
 
@@ -719,7 +724,7 @@ fn hooks_in_another_folder_are_shown_there_and_have_to_be_disconnected_first() {
 
     let mut c = e.connector();
     let st = c.status().unwrap();
-    let said = "Busyholm is still connected in ~/.claude/settings.json, so disconnect that before you connect ~/cfg/claude/settings.json.";
+    let said = native("Busyholm is still connected in ~/.claude/settings.json, so disconnect that before you connect ~/cfg/claude/settings.json.");
     for p in [Part::ClaudeHooks, Part::ClaudeStatusline] {
         let r = row(&st, p);
         assert_eq!((&r["connected"], &r["path"], &r["elsewhere"]), (&json!(true), &json!("~/.claude/settings.json"), &json!(said)), "{p:?}");

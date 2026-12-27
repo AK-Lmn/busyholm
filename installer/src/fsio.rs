@@ -41,6 +41,20 @@ pub fn mode_of(_path: &Path) -> Option<u32> {
     None
 }
 
+/// Windows refuses to replace or remove a file that another program has open, and a program that runs: a hook runs for
+/// at most a second, a virus scanner looks for less. So it is tried again for a little longer than that.
+fn patient(op: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+    #[cfg(windows)]
+    for _ in 0..30 {
+        match op() {
+            // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            r => return r,
+        }
+    }
+    op()
+}
+
 fn temp_sibling(path: &Path) -> PathBuf {
     let mut rnd = [0u8; 6];
     let _ = getrandom::getrandom(&mut rnd);
@@ -85,7 +99,7 @@ pub(crate) fn write_atomic_checked(
     })()
     .map_err(|e| io(path, e))
     .and_then(|_| check())
-    .and_then(|_| fs::rename(&tmp, path).map_err(|e| io(path, e)));
+    .and_then(|_| patient(|| fs::rename(&tmp, path)).map_err(|e| io(path, e)));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -104,7 +118,7 @@ pub fn ensure_dir(path: &Path) -> Result<(), InstallError> {
 }
 
 pub fn remove_file(path: &Path) -> Result<(), InstallError> {
-    match fs::remove_file(path) {
+    match patient(|| fs::remove_file(path)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(io(path, e)),

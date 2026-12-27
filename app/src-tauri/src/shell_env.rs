@@ -113,9 +113,9 @@ mod tests {
 
     #[test]
     fn only_absolute_paths_between_the_marks_count() {
-        let m = MARK;
-        assert_eq!(parse(&format!("Welcome!\n{m}/cfg/claude code\n{m}{m}")), vec![("CLAUDE_CONFIG_DIR", "/cfg/claude code".to_string())]);
-        assert_eq!(parse(&format!("{m}relative\n{m}/cfg/codex\n{m}bye")), vec![("CODEX_HOME", "/cfg/codex".to_string())]);
+        let (m, root) = (MARK, if cfg!(windows) { "C:/" } else { "/" });
+        assert_eq!(parse(&format!("Welcome!\n{m}{root}cfg/claude code\n{m}{m}")), vec![("CLAUDE_CONFIG_DIR", format!("{root}cfg/claude code"))]);
+        assert_eq!(parse(&format!("{m}relative\n{m}{root}cfg/codex\n{m}bye")), vec![("CODEX_HOME", format!("{root}cfg/codex"))]);
         assert!(parse("").is_empty());
         assert!(parse(&format!("{m}/cut/of")).is_empty());
     }

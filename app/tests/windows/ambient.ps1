@@ -155,7 +155,7 @@ if ($Tests -match '2') {
       }
       $c = Open-State $app $false $t
       $lat = if ($c) { [math]::Round($c.t - $t, 3) } else { $null }
-      Rec '2' "$case: the scene closes within 100 ms" $(if ($c -and $lat -le 0.1) { 'pass' } else { 'fail' }) @{ latency_s = $lat }
+      Rec '2' "${case}: the scene closes within 100 ms" $(if ($c -and $lat -le 0.1) { 'pass' } else { 'fail' }) @{ latency_s = $lat }
     } finally { Stop-App $app }
   }
   # Underneath: a probe window must not see the click. The probe is shown and the cursor parked inside it

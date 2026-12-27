@@ -144,7 +144,8 @@ impl RolloutWatch {
                     // A file notice can beat all its date-directory notices.
                     self.add_file(path, false);
                 } else if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
-                    self.directory(path, false);
+                    // Windows reports the folder of every changed file too: that says nothing about its old files.
+                    self.directory(path, cfg!(windows));
                 }
             }
         }
