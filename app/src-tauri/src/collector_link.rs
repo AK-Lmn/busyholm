@@ -7,10 +7,10 @@
 //! shell writes neither file, so there is still exactly one writer per file.
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
-use collector::{Clock, CollectorOutput, EventBus, SystemClock};
+use collector::{Clock, CollectorOutput, EventBus, Origin, OriginSink, SystemClock};
 use sidecar::Roots;
 
 use crate::hub::{Collector, Feed, FeedSender};
@@ -74,7 +74,7 @@ impl Collector for RealCollector {
             link.attach(Box::new(move |tool, status| hooks_sender.hooks(tool, status).is_ok()));
         }
         let apps = self.apps.clone();
-        let origins: collector::OriginSink = Arc::new(move |agents, o| apps.record(agents, crate::platform::agent_app(o.parent, o.app.as_deref())));
+        let origins = look_up_aside(move |agents, o| apps.record(agents, crate::platform::agent_app(o.parent, o.app.as_deref())));
         std::thread::scope(|s| {
             // Turn the hub's stop flag into the collector's own shutdown message.
             s.spawn(|| {
@@ -102,5 +102,50 @@ impl Collector for RealCollector {
             }
             r.map_err(|e| format!("collector: {}", e.kind()))
         })
+    }
+}
+
+/// A hook waits this long for the lookup of its app: until it is answered its process is sure to be there.
+const LOOKUP: Duration = Duration::from_millis(100);
+
+/// Runs `look_up` on a thread of its own. It asks macOS about running apps, and a slow answer must not hold an alert
+/// back. While one hangs, a few hooks wait for `LOOKUP` and the rest go on at once.
+fn look_up_aside(look_up: impl Fn(&[&str], &Origin) + Send + 'static) -> OriginSink {
+    type Job = (Vec<String>, Origin, mpsc::Sender<()>);
+    let (jobs, inbox) = mpsc::sync_channel::<Job>(4);
+    let _ = std::thread::Builder::new().name("bh-agent-apps".into()).spawn(move || {
+        for (agents, origin, done) in inbox {
+            look_up(&agents.iter().map(String::as_str).collect::<Vec<_>>(), &origin);
+            let _ = done.send(());
+        }
+    });
+    Arc::new(move |agents, origin| {
+        let (done, answer) = mpsc::channel();
+        if jobs.try_send((agents.iter().map(|a| a.to_string()).collect(), origin.clone(), done)).is_ok() {
+            let _ = answer.recv_timeout(LOOKUP);
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hook_waits_for_its_app_but_not_for_a_system_that_hangs() {
+        let origin = Origin { parent: Some(42), app: None };
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let sink = look_up_aside(move |agents, o| s.lock().unwrap().push((agents.join(","), o.parent)));
+        sink(&["a", "b"], &origin);
+        assert_eq!(*seen.lock().unwrap(), [("a,b".to_string(), Some(42))], "known before the hook is answered");
+
+        let (_hold, held) = mpsc::channel::<()>();
+        let sink = look_up_aside(move |_, _| { let _ = held.recv(); });
+        let start = std::time::Instant::now();
+        for _ in 0..200 {
+            sink(&["a"], &origin);
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
     }
 }
