@@ -121,7 +121,8 @@ test("an import after quiet days makes nothing look worse, as the pages show it"
     const day = dayNumber(before.as_of_day) + (i % 15);
     const after = grow(c.seed, { ...old, backfill: { imported_at: day * 86_400_000 + 43_200_000, days: { "2020-01-01": { claude: counts } } } }, c.choices);
     assert.deepEqual(after.stats, before.stats, `case ${i}`);
-    assert.deepEqual(after.decorations, before.decorations, `case ${i}`);
+    // The new seeds may pay for one that was chosen that day.
+    for (const d of before.decorations) assert.deepEqual(after.decorations.find((x) => x.id === d.id), d, `case ${i}: ${d.id}`);
     assert.deepEqual(after.milestones, before.milestones, `case ${i}`);
     for (const s of before.structures) {
       const now = after.structures.find((x) => x.id === s.id)!;
