@@ -6,7 +6,7 @@ use collector::history::{Tally, Thread};
 use collector::{ledger::{Calendar, LocalCalendar}, Clock};
 use collector_claude::{adapter::transcripts, fsx::Fsx, tailer::{tail_step, Start, TailState}, transcript::FileRole};
 use collector_codex::HistoryLine;
-use std::{path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering}, Arc}};
+use std::{path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering}, Arc}, time::{Duration, Instant}};
 
 use crate::Roots;
 
@@ -25,13 +25,17 @@ fn rollouts(fsx: &Fsx, root: &Path) -> Vec<PathBuf> {
     }).collect()
 }
 
+/// The app rests so many times as long as it read. On a busy computer a block takes longer, and so does the rest.
+const REST: u32 = 3;
+
 /// Every complete line of a file, as long as it was when it was opened. A file that cannot be read gives none.
-fn lines(fsx: &Fsx, path: &Path, stop: &AtomicBool, on_line: &mut dyn FnMut(&[u8])) {
+fn lines(fsx: &Fsx, path: &Path, stop: &AtomicBool, rest: u32, on_line: &mut dyn FnMut(&[u8])) {
     let Ok(meta) = fsx.metadata(path) else { return };
     let mut state = TailState::default();
     while !stop.load(Ordering::Relaxed) {
-        let from = state.offset;
+        let (from, began) = (state.offset, Instant::now());
         let step = tail_step(fsx, path, &mut state, Start::FromBeginning, on_line);
+        std::thread::sleep((began.elapsed() * rest).min(Duration::from_millis(500)));
         if !step.is_ok_and(|s| !s.reset) || state.offset <= from || state.offset >= meta.len {
             return;
         }
@@ -44,12 +48,12 @@ pub fn import(roots: &Roots, clock: &dyn Clock, first: Option<&str>, stop: &Atom
     collector::history::step_back();
     let today = LocalCalendar.day(clock.now_ms());
     let until = first.filter(|day| *day < today.as_str()).unwrap_or(&today);
-    read(&Fsx::real(), roots, Arc::new(LocalCalendar), until, stop, progress)
+    read(&Fsx::real(), roots, Arc::new(LocalCalendar), until, stop, REST, progress)
 }
 
 /// Counts the days before `until` (a local day). `progress` hears how many files are done, of how many. None when `stop`
 /// was set, or when `until` is not a day.
-pub fn read(fsx: &Fsx, roots: &Roots, calendar: Arc<dyn Calendar>, until: &str, stop: &AtomicBool, progress: &mut dyn FnMut(u32, u32)) -> Option<LedgerDays> {
+pub fn read(fsx: &Fsx, roots: &Roots, calendar: Arc<dyn Calendar>, until: &str, stop: &AtomicBool, rest: u32, progress: &mut dyn FnMut(u32, u32)) -> Option<LedgerDays> {
     let mut tally = Tally::new(calendar, until)?;
     let mut files: Vec<(Tool, bool, PathBuf)> = Vec::new();
     if let Some(root) = &roots.claude {
@@ -64,7 +68,7 @@ pub fn read(fsx: &Fsx, roots: &Roots, calendar: Arc<dyn Calendar>, until: &str, 
         progress(done as u32, total);
         let mut thread = Thread::new(tool, main);
         let mut named = false;
-        lines(fsx, &path, stop, &mut |line| {
+        lines(fsx, &path, stop, rest, &mut |line| {
             let record = match tool {
                 Tool::Claude => collector_claude::history::record(line, main),
                 _ => match collector_codex::history(line) {

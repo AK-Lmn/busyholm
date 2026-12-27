@@ -30,7 +30,7 @@ impl Home {
     }
     fn read(&self) -> LedgerDays { self.read_with(&Fsx::real(), 0) }
     fn read_with(&self, fsx: &Fsx, offset: i32) -> LedgerDays {
-        read(fsx, &self.roots(), Arc::new(FixedCalendar(offset)), UNTIL, &AtomicBool::new(false), &mut |_, _| {}).unwrap()
+        read(fsx, &self.roots(), Arc::new(FixedCalendar(offset)), UNTIL, &AtomicBool::new(false), 0, &mut |_, _| {}).unwrap()
     }
 }
 
@@ -188,7 +188,7 @@ fn it_stops_when_asked() {
     let h = Home::new("stop");
     for i in 0..20 { h.write(&format!("claude/projects/-invented/{i}.jsonl"), &session()); }
     let (stop, mut seen) = (AtomicBool::new(false), 0);
-    let days = read(&Fsx::real(), &h.roots(), Arc::new(FixedCalendar(0)), UNTIL, &stop, &mut |done, total| {
+    let days = read(&Fsx::real(), &h.roots(), Arc::new(FixedCalendar(0)), UNTIL, &stop, 0, &mut |done, total| {
         assert_eq!(total, 20);
         seen = done;
         if done == 3 { stop.store(true, Ordering::Relaxed); }
