@@ -155,7 +155,7 @@ fn both_orderings_leave_identical_codex_day_counts() {
 }
 
 #[test]
-fn n28_issue_37_case_3_the_codex_cache_forgets_the_old_parent_on_reopen() {
+fn the_codex_cache_forgets_the_old_parent_on_reopen() {
     let hook = |kind: &str, session: &str, agent: Option<&str>| {
         let mut body = json!({"hook_event_name":kind,"session_id":session});
         if let Some(agent) = agent { body["agent_id"] = json!(agent); }
@@ -193,7 +193,7 @@ fn n28_issue_37_case_3_the_codex_cache_forgets_the_old_parent_on_reopen() {
 /// keep that parent through a SessionStart-shaped hook of its own and a compaction, and the main-session
 /// count must not grow.
 #[test]
-fn n28_bus37_followup_a_helper_whose_hooks_carry_no_parent_keeps_the_log_parent() {
+fn a_helper_whose_hooks_carry_no_parent_keeps_the_log_parent() {
     let hook = |kind: &str| serde_json::to_vec(&json!({"hook_event_name":kind,"session_id":CHILD_RAW})).unwrap();
     let mut rig = Rig::new();
     rig.log(0, &parent_meta());

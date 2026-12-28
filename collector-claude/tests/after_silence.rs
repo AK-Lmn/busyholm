@@ -210,13 +210,13 @@ fn registry_interruption_grace_uses_elapsed_time() {
     }
 }
 
-/// Case 1 stays open. The common order this pins: a Stop a hook blocked, a permission request, the person
+/// Case 1 of issue 37 stays open. The common order this pins: a Stop a hook blocked, a permission request, the person
 /// refuses by hand within ten seconds (no PermissionDenied, no PostToolUse, no hook at all), and Claude goes
 /// on and finishes. That final Stop is the true end and the pane must show finished at once. This passes on
-/// main; a repair that drops a Stop while its request is still open (the way the rejected branch did) fails
+/// main; a repair that drops a Stop while its request is still open fails
 /// here, because no field tells a quick manual refusal from a rare late copy of the blocked Stop.
 #[test]
-fn n28_bus37_case_1_stays_open_a_final_stop_after_a_manual_refusal_ends_the_turn_at_once() {
+fn a_final_stop_after_a_manual_refusal_ends_the_turn_at_once() {
     let mut run = Run::new();
     run.hook("Stop", json!({"prompt_id":"turn-a","stop_hook_active":false}));
     run.tool("PreToolUse", "Bash", "tool-a");
@@ -232,7 +232,7 @@ fn n28_bus37_case_1_stays_open_a_final_stop_after_a_manual_refusal_ends_the_turn
 /// A running helper must keep its parent through a compaction and a repeated SubagentStart: neither sends a
 /// parent-less exact SessionStart, and the main-session count must not grow.
 #[test]
-fn n28_bus37_followup_a_running_helper_keeps_its_parent_through_compaction() {
+fn a_running_helper_keeps_its_parent_through_compaction() {
     let mut run = Run::new();
     let sessions = |run: &Run| -> u64 {
         run.collector.ledger().days.values()

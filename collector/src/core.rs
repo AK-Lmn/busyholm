@@ -1,4 +1,4 @@
-use std::{collections::{BTreeMap,BTreeSet,VecDeque},sync::Arc};
+use std::{collections::{BTreeMap,BTreeSet},sync::Arc};
 use busyholm_contracts::{ledger::{Backfill,LedgerDays},AgentEvent,Ledger,Snapshot,Moment,Validate,
     agent_event::{EventKind as E,EventSource,EventLimit,Notification},
     common::{Confidence,NeedsYouReason,Tool,Version,Privacy},
@@ -8,8 +8,6 @@ use crate::{Clock,CollectorOutput,UsageStore,ledger::{LedgerStore,Counter,Calend
 use jiff::ToSpan;
 const FRESH:u64=5000;
 const QUIET:u64=1800000;
-/// Turn ids a TurnStart replaced, so a slow Stop of an old turn cannot end the new one.
-const SEEN_TURNS:usize=32;
 // A Claude permission notification comes about 6 s after the request. Within 2 s of the turn end it can
 // still be a copy of a request that was just answered; after that it is the only sign of a request no hook names.
 const NETWORK_NOTIFICATION_MS:u64=2000;
@@ -24,8 +22,6 @@ struct Instance {
     registry_busy:bool, codex_open:bool, turn_started:Option<u64>, error_pending:bool,
     limit:Option<EventLimit>, waiting_at:Option<u64>, waiting_earned:bool,
     confirmed_at:u64, restored:bool, placeholder:bool,
-    /// Turns this instance knew that a later TurnStart replaced. A Stop naming one is late, not live.
-    seen_turns:VecDeque<String>,
     /// The turn counts as over only because the agent was silent for 90 s: when that turn started. A long command
     /// or a long thought is silent too, so the next sign of life opens the turn again.
     silent_turn:Option<u64>,
@@ -76,16 +72,6 @@ impl Instance {
             else if !child_waiting {deadlines.push((self.last_signal+QUIET,None));}
         }
         deadlines.into_iter().min_by_key(|x|x.0)
-    }
-    /// Replaces the current turn id and remembers the replaced one (bounded), so a slow Stop of a turn this
-    /// instance already knew cannot close a newer alert (issue 37). The live TurnStart arms and the restart
-    /// rebuild share this one place. A clear is not a replacement: adoption and the rebuild's unsure state
-    /// record nothing, and a None new id keeps the current one, as the live arms did before.
-    fn replace_turn(&mut self,new:Option<String>) {
-        if let (Some(old),Some(new))=(&self.view.turn_id,&new) {
-            if old!=new {self.seen_turns.push_back(old.clone());if self.seen_turns.len()>SEEN_TURNS {self.seen_turns.pop_front();}}
-        }
-        if new.is_some() {self.view.turn_id=new;}
     }
 }
 fn rank(e:&AgentEvent)->u8 {
@@ -162,7 +148,7 @@ impl Collector {
         let starting=matches!(e.kind,E::SessionStart|E::ProcessUp)&&!placeholder;
         self.instances.insert(e.instance.clone(),Instance {
             view:SnapshotAgent{id:e.instance.clone(),tool:e.agent,host:e.host,ordinal:*ordinal,parent:e.parent.clone(),root_id:e.root_id.clone(),account_id:e.account_id.clone(),session_id:e.session_id.clone(),turn_id:e.turn_id.clone(),request_id:None,state:if starting{S::Starting}else{S::Unknown},reason:None,activity:None,confidence:e.confidence,since:wall,started_at:wall,limited_until:None,project_label:None},
-            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,end_inferred:false,went_on:false,seen_turns:VecDeque::new(),
+            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,end_inferred:false,went_on:false,
         }); self.dirty=true; Ok(())
     }
     /// Makes sure the connector exists (at most 16); false when there is no room.
@@ -507,13 +493,13 @@ impl Collector {
             E::TurnStart if i.view.state==S::Limited=> {
                 // A retry: remember the turn, stay limited until the model answers it (above).
                 if i.turn_started.is_none()||e.turn_id.as_ref().is_some_and(|t|Some(t)!=i.view.turn_id.as_ref()){i.turn_started=Some(mono);}
-                i.replace_turn(e.turn_id.clone());
+                i.view.turn_id=e.turn_id.clone().or(i.view.turn_id.clone());
                 i.codex_open=e.agent==Tool::Codex;i.placeholder=false;
             }
             E::TurnStart=> {
                 if i.error_pending {moments.push(notice(M::Recovered,wall,Some(i)));if main{self.ledger.count(e.agent,wall,Counter::Recovered);}i.error_pending=false;}
                 if i.turn_started.is_none()||e.turn_id.as_ref().is_some_and(|t|Some(t)!=i.view.turn_id.as_ref()){i.turn_started=Some(mono);}
-                i.replace_turn(e.turn_id.clone());
+                i.view.turn_id=e.turn_id.clone().or(i.view.turn_id.clone());
                 i.codex_open=e.agent==Tool::Codex;i.placeholder=false;
                 i.state(S::Working,wall,mono,e.confidence);
             }
@@ -552,12 +538,7 @@ impl Collector {
                 if matches!(i.view.state,S::Working|S::NeedsYou|S::Starting)||(i.view.state==S::Unknown&&i.turn_started.is_some()) {
                     // The request this turn was waiting on is over with it; a late copy must not raise it again.
                     if i.view.state==S::NeedsYou {if let Some(r)=i.view.request_id.as_ref() {self.answered.insert((e.root_id.clone(),e.instance.clone(),r.clone()),mono);}}
-                    // A live exact Stop can name a turn whose start was missed. A late log or inferred copy
-                    // with another id still cannot close a fresh alert, and neither can the slow Stop of a
-                    // turn this instance already knew and a TurnStart replaced.
-                    let live_stop=e.kind==E::TurnEnd&&e.source==EventSource::Hook&&e.confidence==Confidence::Exact
-                        &&!e.turn_id.as_ref().is_some_and(|t|i.seen_turns.contains(t));
-                    if e.turn_id.is_some()&&i.view.turn_id.is_some()&&e.turn_id!=i.view.turn_id&&!live_stop {self.rejected+=1;return Ok(self.emit(moments));}
+                    if e.turn_id.is_some()&&i.view.turn_id.is_some()&&e.turn_id!=i.view.turn_id {self.rejected+=1;return Ok(self.emit(moments));}
                     if let Some(key)=turn_key {self.completed.insert(key,mono);}
                     if e.kind==E::TurnEnd {let mut m=notice(M::TurnEnd,wall,Some(i));m.turn_ms=i.turn_started.map(|start|mono.saturating_sub(start).min(604800000) as u32);moments.push(m);self.ledger.count(e.agent,wall,if main{Counter::Turns}else{Counter::SubagentTurns});}
                     else if main{self.ledger.count(e.agent,wall,Counter::Interrupted);}
@@ -619,10 +600,10 @@ impl Collector {
             // A late result of the turn before looks the same: with two names no turn is known, so the real end and the
             // real failure still get through.
             if e.turn_id.is_some() {
-                if e.kind==E::TurnStart {i.replace_turn(e.turn_id.clone());started.insert(e.instance.clone());}
+                if e.kind==E::TurnStart {i.view.turn_id=e.turn_id.clone();started.insert(e.instance.clone());}
                 else if e.agent==Tool::Codex&&!is_codex_failure(&e)&&!started.contains(&e.instance)&&!unsure.contains(&e.instance) {
                     if i.view.turn_id.is_some()&&i.view.turn_id!=e.turn_id {i.view.turn_id=None;unsure.insert(e.instance.clone());}
-                    else {i.replace_turn(e.turn_id.clone());}
+                    else {i.view.turn_id=e.turn_id.clone();}
                 }
             }
             if is_codex_failure(&e) {
