@@ -254,6 +254,19 @@ impl Collector {
         if let Some(at)=i.main_session_at.take() {self.ledger.uncount(e.agent,at,Counter::Sessions);}
         self.dirty=true;Ok(())
     }
+    /// An exact SessionStart without a parent ends an old parent link: the session was reopened as its own
+    /// root, so ending the old parent must not remove it (issue 37). Identity metadata is never "stale", so
+    /// this runs before any dedup or authority rejection, in the live path and in the restart rebuild alike.
+    /// The session count moves only live: the rebuild replays durable events into a ledger that already
+    /// holds their counts.
+    fn detach_parent(&mut self,e:&AgentEvent,wall:u64,live:bool) {
+        if e.kind!=E::SessionStart||e.parent.is_some()||e.confidence!=Confidence::Exact {return;}
+        let Some(i)=self.instances.get_mut(&e.instance) else {return};
+        if i.view.parent.take().is_none() {return;}
+        i.view.session_id=Some(e.session_id.clone().unwrap_or_else(||e.instance.clone()));
+        if live&&i.main_session_at.is_none() {self.ledger.count(e.agent,wall,Counter::Sessions);i.main_session_at=Some(wall);}
+        self.dirty=true;
+    }
     /// Somebody below `id` (the way `remove` goes down, so also a child of a child) still waits for an answer or
     /// is limited.
     fn child_waiting(&self,id:&str)->bool {self.child_in(id,&[S::NeedsYou,S::Limited])}
@@ -355,6 +368,7 @@ impl Collector {
         self.place_parent(&e,wall,mono)?;
         self.ensure(&e,wall,mono,false)?;
         // Before any dedup or authority rejection: identity metadata is never "stale" (r1 H6).
+        self.detach_parent(&e,wall,true);
         self.adopt_parent(&e,wall,mono)?;
         // Evidence about the connector's hooks, taken before any dedup rejection (a duplicate still proves delivery).
         // Usage samples returned above: the statusline wrap proves the wrap, not the alert hooks.
@@ -578,7 +592,7 @@ impl Collector {
             if e.kind==E::ProcessUp&&self.instances.contains_key(&e.instance) {self.instances.get_mut(&e.instance).unwrap().alive=Some(true);continue;}
             if e.kind==E::SessionEnd&&!self.instances.contains_key(&e.instance) {self.remove(&e.instance);continue;}
             self.place_parent(&e,wall,mono)?;
-            self.ensure(&e,wall,mono,false)?;self.adopt_parent(&e,wall,mono)?;let i=self.instances.get_mut(&e.instance).unwrap();
+            self.ensure(&e,wall,mono,false)?;self.detach_parent(&e,wall,false);self.adopt_parent(&e,wall,mono)?;let i=self.instances.get_mut(&e.instance).unwrap();
             // The current turn and its failures, as the live path keeps them: a copy of an old failure must not show or
             // count again after a restart. A normal end is not remembered here: a Stop hook that was blocked looks the
             // same, and the real end of that turn has to get through.

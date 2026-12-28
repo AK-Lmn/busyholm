@@ -228,3 +228,32 @@ fn n28_bus37_case_1_stays_open_a_final_stop_after_a_manual_refusal_ends_the_turn
         "the real final Stop after a manual refusal was dropped"
     );
 }
+
+/// A running helper must keep its parent through a compaction and a repeated SubagentStart: neither sends a
+/// parent-less exact SessionStart, and the main-session count must not grow.
+#[test]
+fn n28_bus37_followup_a_running_helper_keeps_its_parent_through_compaction() {
+    let mut run = Run::new();
+    let sessions = |run: &Run| -> u64 {
+        run.collector.ledger().days.values()
+            .map(|day| day.get(&busyholm_contracts::common::Tool::Claude).map_or(0u64, |c| u64::from(c.sessions)))
+            .sum()
+    };
+    let before = sessions(&run);
+    run.hook("SubagentStart", json!({"agent_id":"child"}));
+    // Compaction restarts the SessionStart hook inside the same running session: no event, neither in the
+    // main agent nor inside the helper.
+    for body in [json!({"source":"compact"}), json!({"source":"compact","agent_id":"child"})] {
+        let mut body = body;
+        body["hook_event_name"] = "SessionStart".into();
+        body["session_id"] = "synthetic-session".into();
+        let events = run.adapter.map_hook(body.to_string().as_bytes(), &run.ctx).unwrap();
+        assert!(events.is_empty(), "a compaction SessionStart produced an event");
+    }
+    // A repeated SubagentStart names the parent again and must not detach the helper.
+    run.hook("SubagentStart", json!({"agent_id":"child"}));
+    let snapshot = run.collector.snapshot();
+    let child = snapshot.agents.iter().find(|a| a.parent.is_some()).expect("the helper keeps its parent");
+    assert_eq!(child.id, run.ctx.instance(busyholm_contracts::common::Tool::Claude, "child"));
+    assert_eq!(sessions(&run), before, "the main-session count grew");
+}

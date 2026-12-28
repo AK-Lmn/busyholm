@@ -6,7 +6,7 @@
 //! A real `CodexAdapter` feeds a real `Collector`. Synthetic ids only; no files are touched.
 use std::sync::Arc;
 use collector::{Adapter, AdapterContext, Collector, FakeClock, IdentityHasher};
-use collector::contracts::{common::Tool, ledger::Counts, snapshot::SnapshotAgent};
+use collector::contracts::{common::Tool, ledger::Counts, snapshot::{AgentState, SnapshotAgent}};
 use collector::ledger::FixedCalendar;
 use collector_codex::{CodexAdapter, RolloutStream};
 use serde_json::{json, Value};
@@ -152,4 +152,62 @@ fn both_orderings_leave_identical_codex_day_counts() {
         if gap == SLOW_MS { hook_first.working_seconds = 0; log_first.working_seconds = 0; }
         assert_eq!(hook_first, log_first, "codex day counts differ between orderings (gap {gap}ms)");
     }
+}
+
+#[test]
+fn n28_issue_37_case_3_the_codex_cache_forgets_the_old_parent_on_reopen() {
+    let hook = |kind: &str, session: &str, agent: Option<&str>| {
+        let mut body = json!({"hook_event_name":kind,"session_id":session});
+        if let Some(agent) = agent { body["agent_id"] = json!(agent); }
+        if kind == "PermissionRequest" {
+            body["tool_name"] = json!("Bash");
+            body["request_id"] = json!("request-1");
+        }
+        serde_json::to_vec(&body).unwrap()
+    };
+    let mut rig = Rig::new();
+    rig.log(0, &parent_meta());
+    rig.log(1, &child_meta());
+    rig.hook(&hook("PermissionRequest", PARENT_RAW, Some(CHILD_RAW)));
+    let parent_id = rig.ctx.instance(Tool::Codex, PARENT_RAW);
+    let child_id = rig.ctx.instance(Tool::Codex, CHILD_RAW);
+    assert!(rig.core.snapshot().agents.iter().any(|a| a.id == child_id
+        && a.parent.as_deref() == Some(parent_id.as_str()) && a.state == AgentState::NeedsYou));
+
+    rig.streams.push(RolloutStream::default());
+    let own_meta = envelope("session_meta", json!({"id":CHILD_RAW,"source":"cli"}));
+    rig.log(2, &own_meta);
+    rig.hook(&hook("PermissionRequest", CHILD_RAW, None));
+    rig.hook(&hook("SessionEnd", PARENT_RAW, None));
+
+    let snapshot = rig.core.snapshot();
+    let child = snapshot.agents.iter().find(|a| a.id == child_id)
+        .expect("the old parent ending removed the reopened session");
+    assert_eq!(child.state, AgentState::NeedsYou);
+    assert_eq!(child.parent, None);
+    assert_eq!(child.session_id.as_deref(), Some(child_id.as_str()));
+    assert_eq!(snapshot.attention.needs_you, 1);
+}
+
+/// A running helper whose own hooks name only its thread (the parent comes from the rollout metadata) must
+/// keep that parent through a SessionStart-shaped hook of its own and a compaction, and the main-session
+/// count must not grow.
+#[test]
+fn n28_bus37_followup_a_helper_whose_hooks_carry_no_parent_keeps_the_log_parent() {
+    let hook = |kind: &str| serde_json::to_vec(&json!({"hook_event_name":kind,"session_id":CHILD_RAW})).unwrap();
+    let mut rig = Rig::new();
+    rig.log(0, &parent_meta());
+    rig.log(1, &child_meta());
+    rig.hook(&hook("SessionStart"));
+    rig.hook(&hook("PreCompact"));
+    rig.hook(&hook("PermissionRequest"));
+    let parent_id = rig.ctx.instance(Tool::Codex, PARENT_RAW);
+    let child_id = rig.ctx.instance(Tool::Codex, CHILD_RAW);
+    let snapshot = rig.core.snapshot();
+    let child = snapshot.agents.iter().find(|a| a.id == child_id).expect("the helper is listed");
+    assert_eq!(child.parent.as_deref(), Some(parent_id.as_str()), "the helper lost the parent its log named");
+    assert_eq!(child.state, AgentState::NeedsYou);
+    let counts = rig.core.ledger().days.values().next().expect("a day was counted")
+        .get(&Tool::Codex).expect("codex counted").clone();
+    assert_eq!(counts.sessions, 1, "the main-session count grew: {:?}", counts);
 }
