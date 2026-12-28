@@ -4,10 +4,8 @@
 //! attention count must match the agents shown as waiting.
 //!
 //! Seed: env FUZZ_SEED (default 28). Sequences: env FUZZ_CASES (default 40; big runs set both, with
-//! seeds side by side in CI). FUZZ_STRICT=1 fails the run when a resident still shows working after
-//! two quiet hours at the end of a sequence; without it such sequences are printed, because the known
-//! case (registry busy, no process ever seen, a helper waiting) is fixed on the fix/working-for-ever
-//! branch and this file also runs on main before that branch merges.
+//! seeds side by side in CI). It fails when a resident still shows working after two quiet hours at the
+//! end of a sequence.
 
 use collector::contracts::snapshot::AgentState;
 use collector::contracts::{AgentEvent, Validate};
@@ -38,10 +36,6 @@ impl Rng {
 
 fn env_u64(key: &str, default: u64) -> u64 {
     std::env::var(key).ok().and_then(|s| s.parse().ok()).unwrap_or(default)
-}
-
-fn env_flag(key: &str) -> bool {
-    std::env::var(key).ok().as_deref() == Some("1")
 }
 
 fn hex(n: u64) -> String {
@@ -311,9 +305,7 @@ fn gen_case(r: &mut Rng) -> FuzzCase {
 fn random_event_orders_keep_the_promises() {
     let seed = env_u64("FUZZ_SEED", 28);
     let cases = env_u64("FUZZ_CASES", 40);
-    let strict = env_flag("FUZZ_STRICT");
     let mut r = Rng(seed ^ 0x5EED);
-    let mut stuck_working = 0u64;
     let mut stuck_starting = 0u64;
     let mut invalid = 0u64;
     for case in 0..cases {
@@ -358,17 +350,13 @@ fn random_event_orders_keep_the_promises() {
         snap.validate().expect("snapshot invalid after quiet phase");
         let bad_working: Vec<_> = snap.agents.iter().filter(|a| a.state == AgentState::Working).collect();
         let bad_starting: Vec<_> = snap.agents.iter().filter(|a| a.state == AgentState::Starting).collect();
-        if !bad_working.is_empty() {
-            stuck_working += 1;
-            println!("STUCK seed={seed} case={case} kind=working");
-        }
         if !bad_starting.is_empty() {
             stuck_starting += 1;
             println!("STUCK seed={seed} case={case} kind=starting");
         }
-        if strict && !bad_working.is_empty() {
+        if !bad_working.is_empty() {
             panic!("seed {seed} case {case}: a resident still shows working after two quiet hours\n{log}");
         }
     }
-    println!("random event orders seed {seed}: {cases} sequences ok, {invalid} invalid events rejected, {stuck_working} still working, {stuck_starting} still starting after two quiet hours");
+    println!("random event orders seed {seed}: {cases} sequences ok, {invalid} invalid events rejected, {stuck_starting} still starting after two quiet hours");
 }
