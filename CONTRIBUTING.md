@@ -1,6 +1,6 @@
 # Contributing to Busyholm
 
-Thanks for your interest. Busyholm is a cozy desktop companion that grows from the activity of your AI coding agents. See [README.md](README.md) for what it does, the repository layout and detailed build instructions.
+Thanks for your interest. Busyholm is a desktop companion that grows from the activity of your AI coding agents. See [README.md](README.md) for what it does, the repository layout and detailed build instructions.
 
 ## What you need
 
@@ -23,7 +23,7 @@ See [README.md](README.md) for what each step does and for the commands to run t
 npm test
 ```
 
-This runs the TypeScript contract tests and the privacy canary self-tests (73 tests). On a clean GitHub Linux runner it takes about 2 seconds; on Windows about 5 seconds.
+This runs the TypeScript contract tests and the privacy canary self-tests. On a clean GitHub Linux runner it takes about 2 seconds; on Windows about 5 seconds.
 
 The Rust crates have their own suites:
 
