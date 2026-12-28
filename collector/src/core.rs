@@ -361,7 +361,7 @@ impl Collector {
         let codex_failure=e.agent==Tool::Codex&&e.source==EventSource::Log&&e.turn_id.is_some()&&matches!(e.kind,E::Error|E::LimitHit);
         if turn_key.as_ref().is_some_and(|k|self.completed.contains_key(k))&&matches!(e.kind,E::TurnStart|E::TurnEnd|E::TurnInterrupted) {self.rejected+=1;return Ok(self.emit(Vec::new()));}
         // The same terminal failure (same session, same turn) shows and counts once, also after the
-        // first Error or Limited state has faded to Idle (review Must 3).
+        // first Error or Limited state has faded to Idle.
         if codex_failure&&turn_key.as_ref().is_some_and(|k|self.failed.contains_key(k)) {self.rejected+=1;return Ok(self.emit(Vec::new()));}
         let request_key=e.request_id.as_ref().map(|r|(e.root_id.clone(),e.instance.clone(),r.clone()));
         if request_key.as_ref().is_some_and(|k|self.answered.contains_key(k))&&matches!(e.kind,E::NeedsPermission|E::NeedsAnswer|E::Answered|E::ToolEnd) {self.rejected+=1;return Ok(self.emit(Vec::new()));}
@@ -395,7 +395,7 @@ impl Collector {
         // every state whose current turn id is known: a hashed turn id carries no order, so a failure
         // of another turn is indistinguishable from a copied older one, also in Idle, Error and
         // Limited. A real new failure is still shown when it names the current turn or no turn is
-        // known yet (review Must 2).
+        // known yet.
         let same_turn=e.turn_id.is_some()&&e.turn_id==i.view.turn_id;
         if codex_failure&&i.view.turn_id.is_some()&&!same_turn {
             self.rejected+=1;return Ok(self.emit(moments));
