@@ -78,6 +78,10 @@ fn rank(e:&AgentEvent)->u8 {
     match e.source {EventSource::Hook|EventSource::Plugin if e.confidence==Confidence::Exact=>4,
         EventSource::Registry|EventSource::Poll=>3,EventSource::Log|EventSource::Hook|EventSource::Plugin=>2,EventSource::Process=>1}
 }
+/// A turn that Codex itself records as failed, with the id of the turn.
+fn is_codex_failure(e:&AgentEvent)->bool {
+    e.agent==Tool::Codex&&e.source==EventSource::Log&&e.turn_id.is_some()&&matches!(e.kind,E::Error|E::LimitHit)
+}
 fn notice(kind:M,t:u64,i:Option<&Instance>)->Moment {
     Moment{schema_version:Version,kind,t,agent:i.map(|i|i.view.id.clone()),tool:i.map(|i|i.view.tool),reason:None,
         turn_ms:None,provider:None,structure:None,stage:None,milestone:None,request_id:None}
@@ -102,6 +106,10 @@ pub struct Collector {
     clock:Arc<dyn Clock>, instances:BTreeMap<String,Instance>, connectors:BTreeMap<(Tool,String),ToolStatus>,
     usage:UsageStore, ledger:LedgerStore, ordinals:BTreeMap<Tool,u16>,
     completed:BTreeMap<(String,String,String),u64>, answered:BTreeMap<(String,String,String),u64>,
+    /// Turn keys whose terminal failure was already shown, so a replay counts once even after the
+    /// Error or Limited state has faded to Idle. Kept apart from `completed`: a Stop-hook end of the
+    /// same turn must not block the first real failure that supersedes it.
+    failed:BTreeMap<(String,String,String),u64>,
     /// Instances whose end is known. A late event of a child must not put a finished parent back as a placeholder.
     ended:BTreeMap<String,u64>,
     last_accounted:u64,last_wall:u64,last_snapshot:Option<u64>,dirty:bool,quick:u32,invalid:u64,rejected:u64,
@@ -118,7 +126,7 @@ impl Collector {
     pub fn new(clock:Arc<dyn Clock>,seed:u32)->Self {Self::with_calendar(clock,seed,Arc::new(LocalCalendar))}
     pub fn with_calendar(clock:Arc<dyn Clock>,seed:u32,calendar:Arc<dyn Calendar>)->Self {
         let now=clock.now_ms(); let mono=clock.monotonic_ms();
-        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),ended:BTreeMap::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new()}
+        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),failed:BTreeMap::new(),ended:BTreeMap::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new()}
     }
     fn validate(&mut self,e:&AgentEvent)->Result<(),CoreError> {
         if e.validate().is_err() || e.parent.as_ref()==Some(&e.instance)
@@ -222,6 +230,8 @@ impl Collector {
         if self.instances.contains_key(parent)||self.ended.contains_key(parent) {return Ok(());}
         if self.instances.len()+usize::from(!self.instances.contains_key(&e.instance))>=MAX_INSTANCES {return Ok(());}
         let mut p=e.clone();p.instance=parent.clone();p.parent=None;p.kind=E::Heartbeat;p.request_id=None;
+        // The turn is the helper's own, not one of the main session.
+        p.turn_id=None;
         self.ensure(&p,wall,mono,true)
     }
     /// A child first seen through its own hooks (Codex sends them before its rollout names the parent) was created as
@@ -308,6 +318,7 @@ impl Collector {
         // Bounded privacy-safe dedup memory, retained for a full day.
         self.completed.retain(|_,t|now.saturating_sub(*t)<86400000);
         self.answered.retain(|_,t|now.saturating_sub(*t)<86400000);
+        self.failed.retain(|_,t|now.saturating_sub(*t)<86400000);
         self.ended.retain(|_,t|now.saturating_sub(*t)<86400000);
         while self.ended.len()>4096 {let key=self.ended.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.ended.remove(&key);}
     }
@@ -353,7 +364,11 @@ impl Collector {
             _=>{}
         }
         let turn_key=e.turn_id.as_ref().map(|t|(e.root_id.clone(),e.instance.clone(),t.clone()));
+        let codex_failure=is_codex_failure(&e);
         if turn_key.as_ref().is_some_and(|k|self.completed.contains_key(k))&&matches!(e.kind,E::TurnStart|E::TurnEnd|E::TurnInterrupted) {self.rejected+=1;return Ok(self.emit(Vec::new()));}
+        // The same terminal failure (same session, same turn) shows and counts once, also after the
+        // first Error or Limited state has faded to Idle.
+        if codex_failure&&turn_key.as_ref().is_some_and(|k|self.failed.contains_key(k)) {self.rejected+=1;return Ok(self.emit(Vec::new()));}
         let request_key=e.request_id.as_ref().map(|r|(e.root_id.clone(),e.instance.clone(),r.clone()));
         if request_key.as_ref().is_some_and(|k|self.answered.contains_key(k))&&matches!(e.kind,E::NeedsPermission|E::NeedsAnswer|E::Answered|E::ToolEnd) {self.rejected+=1;return Ok(self.emit(Vec::new()));}
         let mut moments=Vec::new();
@@ -380,11 +395,29 @@ impl Collector {
         // stopped. The registry says it once, so an answer that is newer than the alert counts right away.
         let closes_alert=i.view.state==S::NeedsYou&&e.source==EventSource::Registry
             &&matches!(e.kind,E::Answered|E::TurnInterrupted)&&e.et.is_some_and(|at|at>i.alert_at);
+        // Codex reports the terminal failure in the rollout, even immediately after a prompt
+        // hook. Only a matching turn may override fresh hooks. A copied older turn cannot,
+        // and neither can it turn a quiet newer YourTurn or Idle into Error. The rejection applies in
+        // every state whose current turn id is known: a hashed turn id carries no order, so a failure
+        // of another turn is indistinguishable from a copied older one, also in Idle, Error and
+        // Limited. A real new failure is still shown when it names the current turn or no turn is
+        // known yet.
+        let same_turn=e.turn_id.is_some()&&e.turn_id==i.view.turn_id;
+        if codex_failure&&i.view.turn_id.is_some()&&!same_turn {
+            self.rejected+=1;return Ok(self.emit(moments));
+        }
         // A rollout function_call_output for the exact call id closes a question a hook opened; the
         // durable log record must not be rejected behind the hook's fresh authority (review Q1).
         let log_answers=i.view.state==S::NeedsYou&&e.source==EventSource::Log&&e.kind==E::Answered&&e.request_id.is_some();
-        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!closes_alert&&!log_answers {
+        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!closes_alert&&!(codex_failure&&same_turn)&&!log_answers {
             self.rejected+=1;return Ok(self.emit(moments));
+        }
+        if codex_failure {
+            if let Some(key)=turn_key.clone() {
+                // The failure shows at once; a finished-turn credit a Stop hook gave earlier stays.
+                self.completed.insert(key.clone(),mono);
+                self.failed.insert(key,mono);
+            }
         }
         // A log Answered for an exact call id is remembered even before any question opens, so a later
         // opening hook for the same id is dropped (review: the failed output can arrive before the hook).
@@ -512,6 +545,7 @@ impl Collector {
         self.dirty=true;
         while self.completed.len()>4096 {let key=self.completed.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.completed.remove(&key);}
         while self.answered.len()>4096 {let key=self.answered.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.answered.remove(&key);}
+        while self.failed.len()>4096 {let key=self.failed.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.failed.remove(&key);}
         Ok(self.emit(moments))
     }
     fn emit(&mut self,moments:Vec<Moment>)->Vec<CollectorOutput> {
@@ -538,12 +572,30 @@ impl Collector {
         let wall=self.clock.now_ms();let mono=self.clock.monotonic_ms();
         let alive:BTreeSet<_>=events.iter().filter(|e|e.kind==E::ProcessUp).map(|e|e.instance.clone()).collect();
         let mut ordered=events;ordered.sort_by_key(|e|(e.et.unwrap_or(e.t),rank(e)));
+        let mut started=BTreeSet::new();let mut unsure=BTreeSet::new();
         for e in ordered {
             if e.kind==E::UsageSample {self.usage.insert_scoped(e.usage.unwrap(),e.account_id,e.root_id,wall);continue;}
             if e.kind==E::ProcessUp&&self.instances.contains_key(&e.instance) {self.instances.get_mut(&e.instance).unwrap().alive=Some(true);continue;}
             if e.kind==E::SessionEnd&&!self.instances.contains_key(&e.instance) {self.remove(&e.instance);continue;}
             self.place_parent(&e,wall,mono)?;
             self.ensure(&e,wall,mono,false)?;self.adopt_parent(&e,wall,mono)?;let i=self.instances.get_mut(&e.instance).unwrap();
+            // The current turn and its failures, as the live path keeps them: a copy of an old failure must not show or
+            // count again after a restart. A normal end is not remembered here: a Stop hook that was blocked looks the
+            // same, and the real end of that turn has to get through.
+            // A long rollout is read from its middle. While no start was seen, what else names a turn tells the current one.
+            // A late result of the turn before looks the same: with two names no turn is known, so the real end and the
+            // real failure still get through.
+            if e.turn_id.is_some() {
+                if e.kind==E::TurnStart {i.view.turn_id=e.turn_id.clone();started.insert(e.instance.clone());}
+                else if e.agent==Tool::Codex&&!is_codex_failure(&e)&&!started.contains(&e.instance)&&!unsure.contains(&e.instance) {
+                    if i.view.turn_id.is_some()&&i.view.turn_id!=e.turn_id {i.view.turn_id=None;unsure.insert(e.instance.clone());}
+                    else {i.view.turn_id=e.turn_id.clone();}
+                }
+            }
+            if is_codex_failure(&e) {
+                let key=(e.root_id.clone(),e.instance.clone(),e.turn_id.clone().unwrap());
+                self.completed.insert(key.clone(),mono);self.failed.insert(key,mono);
+            }
             let at=e.et.unwrap_or(e.t);
             // An alert (restored from disk or raised earlier) stays until newer, relevant evidence closes it: an
             // observation from before it, or a tool result for another request, says nothing about it (r1 H3).

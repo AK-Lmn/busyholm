@@ -21,6 +21,8 @@ pub enum Kind {
     /// A turn is over. The number is the same in every copy of the line (a resumed or forked session has copies).
     End(u64),
     Interrupted(u64),
+    /// Close the work span without crediting a finish or an interruption.
+    Failed,
 }
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub struct Record {pub at:u64,pub kind:Kind}
@@ -67,6 +69,7 @@ impl Tally {
         match record.kind {
             Kind::Prompt=>thread.last=Some(at),
             Kind::Work=>thread.last=thread.last.map(|last|last.max(at)),
+            Kind::Failed=>thread.last=None,
             Kind::End(id)|Kind::Interrupted(id)=>{
                 thread.last=None;
                 let ending=self.endings.entry((tool,id)).or_default();
