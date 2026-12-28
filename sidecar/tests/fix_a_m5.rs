@@ -1,13 +1,15 @@
 //! Review r1 M5, end to end: a Codex rollout that appears in the middle of the service's one-second polling period
-//! reaches a snapshot within the 200 ms first-prompt budget, because the watch's file notice wakes the service.
-//! Real sidecar, real notify watcher, synthetic rollout lines only.
+//! reaches a snapshot before the next poll, because the watch's file notice wakes the service.
+//! Real sidecar, real notify watcher, synthetic rollout lines only. Fake monotonic time keeps the period from elapsing
+//! while the real notification and disk writes finish.
 use std::{io::Write, sync::{Arc, mpsc}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
-use collector::{Clock, CollectorOutput, EventBus, SystemClock};
+use collector::{Clock, CollectorOutput, EventBus, FakeClock};
 use serde_json::{json, Value};
 use sidecar::Roots;
 
-fn line(kind: &str, payload: Value) -> String {
-    let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+const POLL_MS: u64 = 1_000;
+
+fn line(at: u64, kind: &str, payload: Value) -> String {
     format!("{}\n", json!({"timestamp": at, "type": kind, "payload": payload}))
 }
 fn codex_agents(v: &Value) -> usize {
@@ -15,17 +17,19 @@ fn codex_agents(v: &Value) -> usize {
 }
 
 #[test]
-fn m5_a_new_codex_rollout_registers_within_200_ms_mid_period() {
+fn m5_a_new_codex_rollout_wakes_before_the_next_poll() {
     let base = std::env::temp_dir().canonicalize().unwrap().join(format!("bh-fixa-m5-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let day = base.join("codex/sessions/2026/10/12");
     std::fs::create_dir_all(&day).unwrap();
     let roots = Roots { claude: None, codex_sessions: Some(base.join("codex/sessions")) };
-    let (data, clock): (_, Arc<dyn Clock>) = (base.join("data"), Arc::new(SystemClock));
+    let clock = Arc::new(FakeClock::new(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64));
+    let service_clock: Arc<dyn Clock> = clock.clone();
+    let data = base.join("data");
     let bus = EventBus::bounded(256);
     let sender = bus.sender();
     let (tx, rx) = mpsc::channel::<(Instant, Value)>();
-    let handle = std::thread::spawn(move || sidecar::run(data, 1, &roots, clock, bus, move |o: CollectorOutput| {
+    let handle = std::thread::spawn(move || sidecar::run(data, 1, &roots, service_clock, bus, move |o: CollectorOutput| {
         let _ = tx.send((Instant::now(), serde_json::to_value(&o).unwrap()));
         Ok(())
     }));
@@ -33,16 +37,23 @@ fn m5_a_new_codex_rollout_registers_within_200_ms_mid_period() {
     while rx.recv_timeout(Duration::from_millis(600)).is_ok() {}
     let mut latencies = Vec::new();
     for n in 0..3u32 {
-        // Somewhere in the middle of a one-second period, never right after a poll.
-        std::thread::sleep(Duration::from_millis(230 + 170 * n as u64));
+        // Stay in the first one-second period. The 300 ms spacing also passes the snapshot throttle.
+        let target = 300 + 300 * u64::from(n);
+        let now = clock.monotonic_ms();
+        assert!(now <= target, "fake clock passed the round offset");
+        clock.advance(target - now);
         let before = Instant::now();
         let mut f = std::fs::File::create(day.join(format!("rollout-m5-{n}.jsonl"))).unwrap();
-        f.write_all(line("session_meta", json!({"id": format!("m5-session-{n}"), "source": "cli"})).as_bytes()).unwrap();
-        f.write_all(line("event_msg", json!({"type": "task_started", "turn_id": "t1"})).as_bytes()).unwrap();
+        let at = clock.now_ms();
+        f.write_all(line(at, "session_meta", json!({"id": format!("m5-session-{n}"), "source": "cli"})).as_bytes()).unwrap();
+        f.write_all(line(at, "event_msg", json!({"type": "task_started", "turn_id": "t1"})).as_bytes()).unwrap();
         f.sync_all().unwrap();
         drop(f);
+        // Release a notice that arrived before the write finished through the 25 ms wake gap, without reaching the poll.
+        clock.advance(30);
         let seen = loop {
-            let (at, v) = rx.recv_timeout(Duration::from_secs(3)).expect("the new session reaches a snapshot");
+            let (at, v) = rx.recv_timeout(Duration::from_secs(3)).expect("the file notice wakes the service before the one-second poll");
+            assert!(clock.monotonic_ms() < POLL_MS, "the periodic poll became due before the snapshot");
             if v["type"] == "snapshot" && codex_agents(&v) as u32 > n { break at; }
         };
         latencies.push(seen.duration_since(before));
@@ -50,8 +61,6 @@ fn m5_a_new_codex_rollout_registers_within_200_ms_mid_period() {
     }
     sender.shutdown().unwrap();
     handle.join().unwrap().unwrap();
-    eprintln!("m5: rollout-to-snapshot latencies {latencies:?}");
-    // One of the three may be slow on a busy computer. Without the file notice each one would wait for its next poll.
-    let slow = latencies.iter().filter(|l| **l >= Duration::from_millis(200)).count();
-    assert!(slow <= 1, "{latencies:?} (budget 200 ms)");
+    eprintln!("m5: rollout-to-snapshot real latencies {latencies:?} (fake monotonic {} ms)", clock.monotonic_ms());
+    assert!(clock.monotonic_ms() < POLL_MS, "the test crossed the periodic poll");
 }
