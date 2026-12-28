@@ -135,8 +135,13 @@ fn listen_for_clicks(app: &AppHandle) {
 }
 
 /// SPEC 4.3: the tray turns to a flag with a count while an agent needs you.
+/// The count in the menu bar is only drawn again when it changes; a snapshot comes with every step of an agent.
 pub(super) fn tray_attention(app: &AppHandle, n: u8) {
+    static SHOWN: Mutex<Option<u8>> = Mutex::new(None);
     let Some(tray) = app.tray_by_id("main") else { return };
+    if SHOWN.lock().unwrap().replace(n) == Some(n) {
+        return;
+    }
     let tip = match n {
         0 => "Busyholm".to_string(),
         1 => "Busyholm: 1 agent needs you".to_string(),
@@ -149,7 +154,10 @@ pub(super) fn tray_attention(app: &AppHandle, n: u8) {
     }
     let bytes: &[u8] = if n > 0 { include_bytes!("../../icons/tray-flag@2x.png") } else { include_bytes!("../../icons/tray@2x.png") };
     if let Ok(img) = tauri::image::Image::from_bytes(bytes) {
-        let _ = tray.set_icon(Some(img));
+        if tray.set_icon(Some(img)).is_err() {
+            // Not shown, so the next snapshot tries it again.
+            *SHOWN.lock().unwrap() = None;
+        }
         let _ = tray.set_icon_as_template(true);
     }
 }

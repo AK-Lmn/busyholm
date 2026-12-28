@@ -36,6 +36,9 @@ checkpoint persistence in the app data directory.
 
 ## Mapping and privacy
 
+- The synchronous `request_user_input` tool opens a question on `PreToolUse`
+  and answers it on the matching `PostToolUse`. The asynchronous version
+  leaves the agent working.
 - `PermissionRequest` emits `needs_permission`; the collector changes this to
   `needs_you`. `Interrupt` and `turn_aborted` emit `turn_interrupted`, without a
   successful turn completion.

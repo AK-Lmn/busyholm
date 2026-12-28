@@ -54,6 +54,10 @@ impl Instance {
             S::Working=> {
                 if self.codex_open {deadlines.push((self.last_activity+1200000,Some(S::Unknown)));}
                 else if !self.registry_busy {deadlines.push((self.last_activity+90000,Some(S::YourTurn)));}
+                // The registry still claims a turn, no process was ever seen and a helper below waits for the
+                // user: without a clock-only exit this resident would show working for ever. Unknown, never a
+                // removal: remove() takes the waiting helper and its question with it.
+                else if self.alive!=Some(true)&&child_waiting {deadlines.push((self.last_activity+1200000,Some(S::Unknown)));}
             }
             S::YourTurn|S::Error=>deadlines.push((self.state_at+600000,Some(S::Idle))),
             _=>{}
@@ -292,7 +296,7 @@ impl Collector {
                 self.last_wall=start+(boundary-self.last_accounted);self.last_accounted=boundary;
             }
             if let Some((at,id,state))=due {
-                if let Some(state)=state {let i=self.instances.get_mut(&id).unwrap();let silent=if state==S::YourTurn {i.turn_started}else{i.silent_turn};let inferred=state==S::YourTurn||state==S::Idle&&i.end_inferred;i.state(state,wall.saturating_sub(now.saturating_sub(at)),at,Confidence::Inferred);i.codex_open=false;i.registry_busy=false;i.turn_started=None;i.silent_turn=silent;i.end_inferred=inferred;self.dirty=true;}
+                if let Some(state)=state {let i=self.instances.get_mut(&id).unwrap();let silent=if state==S::YourTurn {i.turn_started}else{i.silent_turn};let inferred=state==S::YourTurn||state==S::Idle&&i.end_inferred;i.state(state,wall.saturating_sub(now.saturating_sub(at)),at,Confidence::Inferred);i.codex_open=false;i.registry_busy=false;if state!=S::Unknown{i.turn_started=None;}i.silent_turn=silent;i.end_inferred=inferred;self.dirty=true;}
                 else {let i=&self.instances[&id];let (all,ended)=(i.view.parent.is_none(),i.gone_at.is_some());self.remove_tree(&id,all,ended);}
             }else{break;}
         }
@@ -376,8 +380,16 @@ impl Collector {
         // stopped. The registry says it once, so an answer that is newer than the alert counts right away.
         let closes_alert=i.view.state==S::NeedsYou&&e.source==EventSource::Registry
             &&matches!(e.kind,E::Answered|E::TurnInterrupted)&&e.et.is_some_and(|at|at>i.alert_at);
-        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!closes_alert {
+        // A rollout function_call_output for the exact call id closes a question a hook opened; the
+        // durable log record must not be rejected behind the hook's fresh authority (review Q1).
+        let log_answers=i.view.state==S::NeedsYou&&e.source==EventSource::Log&&e.kind==E::Answered&&e.request_id.is_some();
+        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!closes_alert&&!log_answers {
             self.rejected+=1;return Ok(self.emit(moments));
+        }
+        // A log Answered for an exact call id is remembered even before any question opens, so a later
+        // opening hook for the same id is dropped (review: the failed output can arrive before the hook).
+        if e.source==EventSource::Log&&e.kind==E::Answered {
+            if let Some(k)=&request_key {self.answered.insert(k.clone(),mono);}
         }
         if !matches!(e.source,EventSource::Process) {i.last_activity=mono;}
         i.authority=(rank(&e),mono);i.view.host=e.host;

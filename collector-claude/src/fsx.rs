@@ -144,7 +144,8 @@ impl Fsx {
             let Ok(entry) = entry else { continue };
             let Ok(ft) = entry.file_type() else { continue };
             let name = entry.file_name().to_string_lossy().to_string();
-            if is_never_open(&dir.join(&name)) {
+            // `enter` has judged the folder.
+            if is_never_open(Path::new(&name)) {
                 continue;
             }
             out.push(DirItem { name, is_file: ft.is_file(), is_dir: ft.is_dir() });
