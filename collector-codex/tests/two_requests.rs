@@ -254,7 +254,7 @@ fn async_messages_do_not_block_and_a_permission_can_outlast_a_question() {
 
 /// The rollout stream can begin after the function_call record (a tail window starts at the last
 /// 65,536 bytes, collector-codex/src/tail.rs). The output of an OPEN question must still close it
-/// with the same call id, because the id is the correlation id and no function name is needed (review Must 1).
+/// with the same call id, because the id is the correlation id and no function name is needed.
 #[test]
 fn output_of_open_question_closes_it_even_when_stream_missed_call() {
     let mut run = Run::new();
@@ -269,7 +269,7 @@ fn output_of_open_question_closes_it_even_when_stream_missed_call() {
 }
 
 /// The same hole when the output is read BEFORE the late opening hook: neither Waits nor the collector
-/// may learn the id too late, or the hook opens an unclosable question (review Must 1).
+/// may learn the id too late, or the hook opens an unclosable question.
 #[test]
 fn output_before_late_hook_closes_it_even_when_stream_missed_call() {
     let mut run = Run::new();
@@ -284,7 +284,7 @@ fn output_before_late_hook_closes_it_even_when_stream_missed_call() {
 }
 
 /// An ordinary tool output whose call the stream SAW must stay silent: it fills no answered-id
-/// memory and changes no state, even while a question is open (review Must 1 constraint).
+/// memory and changes no state, even while a question is open.
 #[test]
 fn output_of_seen_ordinary_call_stays_silent_while_a_question_is_open() {
     let mut run = Run::new();
