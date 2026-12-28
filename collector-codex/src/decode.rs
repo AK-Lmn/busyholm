@@ -454,11 +454,16 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
     // id is scoped by the thread itself: a hook can come before the rollout has told about a parent.
     let session = Session { parent: cached.map_or(parent, |s| s.parent.clone()),
         session_id: cached.map_or(main, |s| s.session_id.clone()), instance, host, root_id: root.into(), account_id };
+    // Codex keeps the bare hook name for this synchronous function. The async
+    // variant returns immediately, so it must stay ordinary tool activity.
+    let question = hook.tool_name == Some("request_user_input");
     let kind = match hook.hook_event_name {
         HookKind::SessionStart | HookKind::SubagentStart => EventKind::SessionStart,
         HookKind::SessionEnd | HookKind::SubagentStop => EventKind::SessionEnd,
         HookKind::UserPromptSubmit => EventKind::TurnStart,
         HookKind::PermissionRequest => EventKind::NeedsPermission,
+        HookKind::PreToolUse if question => EventKind::NeedsAnswer,
+        HookKind::PostToolUse if question => EventKind::Answered,
         HookKind::PreToolUse | HookKind::PreCompact | HookKind::PostCompact => EventKind::Heartbeat,
         HookKind::PostToolUse => EventKind::ToolEnd,
         HookKind::Stop => EventKind::TurnEnd,
@@ -468,13 +473,13 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
     let mut event = base(&session, kind, EventSource::Hook, ctx, source_time(hook.timestamp));
     event.turn_id = usable_id(hook.turn_id).map(|id| ctx.instance(Tool::Codex, &format!("turn:{}:{id}",session.instance)));
     let call_id = usable_id(hook.request_id.or(hook.tool_use_id).or(hook.call_id)).map(|id| request_id(&session, id, ctx));
-    if matches!(kind, EventKind::NeedsPermission | EventKind::ToolEnd) {
+    if matches!(kind, EventKind::NeedsPermission | EventKind::NeedsAnswer | EventKind::Answered | EventKind::ToolEnd) {
         event.request_id = call_id.clone();
     }
     match hook.hook_event_name {
         HookKind::Stop => stopped(&mut event, StopReason::EndTurn),
         HookKind::Interrupt => stopped(&mut event, StopReason::Interrupted),
-        HookKind::PreToolUse | HookKind::PostToolUse => active(&mut event, tool_activity(hook.tool_name.unwrap_or(""))),
+        HookKind::PreToolUse | HookKind::PostToolUse if !question => active(&mut event, tool_activity(hook.tool_name.unwrap_or(""))),
         HookKind::SessionEnd | HookKind::SubagentStop => {
             let reason = match hook.reason { Some(RawEndReason::Clear) => EndReason::Clear,
                 Some(RawEndReason::Resume) => EndReason::Resume, Some(RawEndReason::Logout) => EndReason::Logout,

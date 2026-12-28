@@ -135,3 +135,64 @@ fn an_interrupt_after_a_blocked_stop_ends_the_alert() {
     assert_eq!(run.hook("PermissionRequest", json!({"turn_id": "turn-1", "tool_name": "Bash"})), AgentState::NeedsYou);
     assert_eq!(run.hook("Interrupt", json!({"turn_id": "turn-1"})), AgentState::YourTurn);
 }
+
+// Codex 0.180.0, hooks/src/schema.rs and core/src/tools/registry.rs. The synchronous
+// function keeps its old hook name even in the message_user namespace.
+fn question_hook(post: bool) -> Value {
+    let mut hook = json!({
+        "turn_id": "turn-1", "transcript_path": null, "cwd": "/invented",
+        "model": "example", "permission_mode": "default", "tool_name": "request_user_input",
+        "tool_use_id": "call_question", "tool_input": {"questions": [{
+            "id": "theme", "header": "Theme", "question": "Which theme?",
+            "options": [{"label": "Blue", "description": "Cool"}, {"label": "Red", "description": "Warm"}]
+        }]}
+    });
+    if post { hook["tool_response"] = json!(r#"{"answers":{"theme":{"answers":["Blue"]}}}"#); }
+    hook
+}
+
+#[test]
+fn synchronous_question_waits_for_its_own_answer() {
+    let mut run = Run::new();
+    assert_eq!(run.hook("PreToolUse", question_hook(false)), AgentState::NeedsYou);
+    let snapshot = run.core.snapshot();
+    assert_eq!(snapshot.agents[0].reason, Some(collector::contracts::common::NeedsYouReason::Question));
+    assert!(snapshot.agents[0].request_id.is_some());
+    assert_eq!(run.tool("PostToolUse", "other"), AgentState::NeedsYou);
+    assert_eq!(run.hook("PostToolUse", question_hook(true)), AgentState::Working);
+    assert!(!run.adapter.waiting());
+}
+
+#[test]
+fn synchronous_question_is_removed_when_codex_disappears() {
+    let mut run = Run::new();
+    run.hook("PreToolUse", question_hook(false));
+    for event in run.adapter.all_gone(&run.ctx) { run.core.ingest(event).unwrap(); }
+    assert!(run.core.snapshot().agents.is_empty());
+    assert!(!run.adapter.waiting());
+}
+
+#[test]
+fn later_parallel_work_cannot_dismiss_a_question_and_a_stop_can() {
+    let mut run = Run::new();
+    run.hook("PreToolUse", question_hook(false));
+    run.clock.advance(5_000);
+    run.tool("PreToolUse", "other");
+    assert_eq!(run.tool("PostToolUse", "other"), AgentState::NeedsYou);
+    assert!(run.adapter.waiting());
+    assert_eq!(run.hook("Interrupt", json!({"turn_id": "turn-1"})), AgentState::YourTurn);
+    assert!(!run.adapter.waiting());
+}
+
+#[test]
+fn async_messages_do_not_block_and_a_permission_can_outlast_a_question() {
+    let mut run = Run::new();
+    for name in ["request_user_input_async", "send_message_to_user_async", "mcp__demo__request_user_input"] {
+        assert_eq!(run.hook("PreToolUse", json!({"tool_name":name,"tool_use_id":name})), AgentState::Working);
+    }
+    run.tool("PreToolUse", "parallel");
+    run.asks();
+    assert_eq!(run.hook("PreToolUse", question_hook(false)), AgentState::NeedsYou);
+    assert_eq!(run.hook("PostToolUse", question_hook(true)), AgentState::NeedsYou);
+    assert_eq!(run.tool("PostToolUse", "parallel"), AgentState::Working);
+}

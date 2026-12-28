@@ -34,7 +34,7 @@ pub struct CodexAdapter {
     pending: Option<Pending>,
     sessions: BTreeMap<String, decode::Session>,
     waits: Waits,
-    /// The threads that asked for a permission.
+    /// The threads waiting for permission or an answer.
     asked: BTreeMap<String, decode::Session>,
     /// The service's waker, shared with the rollout watch's notice callback (review r1 M5).
     waker: std::sync::Arc<std::sync::Mutex<Option<collector::Waker>>>,
@@ -179,7 +179,7 @@ impl Adapter for CodexAdapter {
     fn map_hook(&mut self, body: &[u8], ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
         let root = self.root_id(ctx);
         let events = decode::hook(body, ctx, &root, &self.sessions, &mut self.waits, &mut self.diagnostics)?;
-        for e in events.iter().filter(|e| e.kind == EventKind::NeedsPermission) {
+        for e in events.iter().filter(|e| matches!(e.kind, EventKind::NeedsPermission | EventKind::NeedsAnswer)) {
             let waits = &self.waits;
             self.asked.retain(|id, _| waits.waiting().any(|w| w == id));
             self.asked.insert(e.instance.clone(), decode::Session { instance: e.instance.clone(), parent: e.parent.clone(), host: e.host,

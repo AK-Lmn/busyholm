@@ -46,7 +46,11 @@ impl Agent {
     fn end(&mut self,id:Option<&String>,went_on_ms:Option<u64>) {
         if let Some(tool)=id.and_then(|id|self.tools.iter_mut().find(|t|&t.id==id)) {
             tool.ended=true;
-            if went_on_ms.is_some_and(|ms|self.asks.iter().all(|a|tool.started>=a.at.saturating_add(ms))) {self.asks.clear();}
+            if went_on_ms.is_some_and(|ms|self.asks.iter().all(|a|tool.started>=a.at.saturating_add(ms))) {
+                // Later work can imply a refused permission, but a parallel tool cannot
+                // answer a question whose call id we know.
+                self.asks.retain(|a|a.kind==E::NeedsAnswer&&a.id.is_some());
+            }
         }
         // A request is open only while a call it can belong to is. One whose call was never seen ends with any call.
         let mut open:Vec<_>=self.tools.iter().filter(|t|!t.ended).collect();
