@@ -93,6 +93,20 @@ describe('(1) scripted sequences show the right animation on the next frame', ()
     });
   }
 
+  test('a waiting helper sends its working main resident to the bell', () => {
+    const { r } = setup();
+    r.setSnapshot(snapshot([
+      agent(1, { state: 'working', activity: 'edit' }),
+      agent(2, { id: B, ordinal: 2, parent: A, state: 'needs_you', reason: 'question' }),
+    ]));
+    r.advance(1);
+    assert.equal(last(r).flag.raised, true);
+    assert.equal(resident(last(r), A)?.intent, 'alert');
+    assert.equal(resident(last(r), B)?.intent, 'helper');
+    r.advance(4000);
+    assert.equal(resident(last(r), A)?.anim, 'wait-bell');
+  });
+
   test('a working resident reaches its work loop and steps through poses', () => {
     const { r } = setup();
     r.setSnapshot(snapshot([agent(1, { state: 'working', activity: 'edit' })]));
