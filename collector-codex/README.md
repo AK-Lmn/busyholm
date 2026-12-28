@@ -18,8 +18,9 @@ router.register(Box::new(adapter))?;
 Poll the router at least every 25 ms to meet the 200 ms first-prompt registration
 budget. `Adapter::poll` does not block waiting for filesystem events. It drains
 bounded notification, discovery and read budgets. Native file notifications are
-the primary trigger; a monotonic two-second rescan is the backstop. New date
-directories are discovered without waiting for that backstop.
+the primary trigger; a monotonic two-second rescan is the backstop. It looks through
+the folders of yesterday, today and tomorrow, and through all folders once a minute and
+after a lost notice. New date directories are discovered without waiting for that backstop.
 
 `CodexAdapter::watch_or_wait(root)` is `watch` for a sessions folder that may not exist yet
 (Codex creates it on its first run). It maps hooks at once and attaches the watcher from a later
@@ -37,8 +38,10 @@ checkpoint persistence in the app data directory.
 ## Mapping and privacy
 
 - The synchronous `request_user_input` tool opens a question on `PreToolUse`
-  and answers it on the matching `PostToolUse`. The asynchronous version
-  leaves the agent working.
+  and answers it on the matching `PostToolUse`. A call that fails has no
+  `PostToolUse`, so the recorded output (`function_call_output`) of exactly that
+  call id closes the question as well, also when it is read before the hook that
+  opens it. The asynchronous version leaves the agent working.
 - `PermissionRequest` emits `needs_permission`; the collector changes this to
   `needs_you`. `Interrupt` and `turn_aborted` emit `turn_interrupted`, without a
   successful turn completion.
@@ -57,9 +60,13 @@ checkpoint persistence in the app data directory.
   diagnostics. Serde skips content fields without building a generic JSON value.
 - A terminal error object on `task_complete` marks the turn as failed. It
   closes the work interval without counting a finished turn, including on import.
+  A `Stop` hook does not prove the end: if it came first and counted the turn, the
+  failure still shows and that finished turn stays counted. A failure that names
+  another turn than the current one is ignored.
   An explicit usage or spend limit shows as limited with no assumed reset time.
-- Tool failures are activity observations, not proof of a failed turn. Content
-  in `response_item`, instructions, messages and compacted records is ignored.
+- Tool failures are activity observations, not proof of a failed turn. Of a
+  `response_item` only the type, the call id and the function name are read.
+  Its content, instructions, messages and compacted records are ignored.
 - A hook with an `agent_id` belongs to that subagent. Codex sets it on the hooks inside a
   spawned subagent, next to the parent's `session_id` (`codex-rs/core/src/hook_runtime.rs`,
   read on 2026-12-24); delivery by a real Codex is not verified.
