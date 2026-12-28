@@ -80,7 +80,7 @@ test('the form shows every stored value', async () => {
 const USABLE_SWITCHES = [
   'strip.enabled', 'strip.hover_fade', 'strip.show_over_fullscreen',
   'notifications.needs_you', 'notifications.renotify', 'notifications.long_turn', 'notifications.errors',
-  'other.launch_at_login',
+  'privacy.history_backfill', 'other.launch_at_login',
 ];
 
 test('every switch sends one whole, valid Settings v1 that changes only that field', async () => {

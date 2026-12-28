@@ -1,9 +1,12 @@
 //! Argument parsing and the two modes.
 //!
 //! ```text
-//! busyholm-hook hook --agent claude|codex|gemini --runtime <abs runtime.json> [--owner <tag>]
-//! busyholm-hook statusline --runtime <abs runtime.json> [--prev-file <abs file>] [--owner <tag>]
+//! busyholm-hook hook --agent claude|codex|gemini [--runtime <abs runtime.json>] [--owner <tag>]
+//! busyholm-hook statusline --runtime <abs runtime.json> [--prev-file <abs file>] [--shell powershell] [--owner <tag>]
 //! ```
+//!
+//! On Windows, without `--runtime` it is the `runtime.json` in the folder above the helper's own (`<data>/bin`): the installer leaves
+//! it out where a command line can hold only one quoted path (Codex on Windows).
 //!
 //! `--owner` is only a marker: the installer writes it so it can find its own entries later.
 //!
@@ -11,7 +14,7 @@
 //! transparent wrapper: the previous command's stdout is copied through byte for byte and its
 //! exit code is returned; only the rate-limit numbers go to the receiver, from a side thread.
 
-use crate::{allowlist, net, runtime};
+use crate::{allowlist, net, origin, runtime};
 use std::io::{Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -36,6 +39,8 @@ pub struct Args {
     pub runtime: Option<PathBuf>,
     pub prev_file: Option<PathBuf>,
     pub prev_cmd: Option<String>,
+    /// Windows: the previous command was written for PowerShell, not for Git Bash.
+    pub powershell: bool,
 }
 
 pub fn parse_args(raw: &[String]) -> Args {
@@ -50,6 +55,7 @@ pub fn parse_args(raw: &[String]) -> Args {
             "--runtime" => a.runtime = it.next().map(PathBuf::from),
             "--prev-file" => a.prev_file = it.next().map(PathBuf::from),
             "--prev-cmd" => a.prev_cmd = it.next().cloned(),
+            "--shell" => a.powershell = it.next().is_some_and(|s| s == "powershell"),
             "--owner" => {
                 it.next();
             }
@@ -69,17 +75,21 @@ fn read_stdin(cap: u64) -> Option<Vec<u8>> {
     }
 }
 
-fn send(args: &Args, body: &[u8], agent: &str, start: Instant) {
-    let Some(path) = args.runtime.as_deref() else { return };
-    let Some(rt) = runtime::load(path) else { return };
-    let _ = net::post(&rt, agent, body, start + NET_BUDGET);
+fn own_runtime() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.parent()?.join("runtime.json"))
+}
+
+fn send(args: &Args, body: &[u8], agent: &str, origin: &str, start: Instant) {
+    let Some(path) = args.runtime.clone().or_else(|| own_runtime().filter(|_| cfg!(windows))) else { return };
+    let Some(rt) = runtime::load(&path) else { return };
+    let _ = net::post(&rt, agent, origin, body, start + NET_BUDGET);
 }
 
 fn hook_work(args: &Args, start: Instant) {
     let Some(agent) = args.agent.as_deref().filter(|a| allowlist::AGENTS.contains(a)) else { return };
     let Some(input) = read_stdin(MAX_STDIN) else { return };
     let Some(body) = allowlist::filter_hook(&input) else { return };
-    send(args, &body, agent, start);
+    send(args, &body, agent, &origin::headers(), start);
 }
 
 fn hook_mode(args: Args, start: Instant) -> i32 {
@@ -106,18 +116,37 @@ fn previous_command(path: &PathBuf) -> Option<String> {
     o.get("command")?.as_str().filter(|c| !c.trim().is_empty()).map(str::to_string)
 }
 
-fn shell(command: &str) -> Command {
+/// The shells Claude Code would have used for the user's own status line, the first that starts: on Windows Git Bash, or
+/// without it PowerShell 7, or the PowerShell of Windows.
+fn shells(command: &str, powershell: bool) -> Vec<Command> {
     #[cfg(windows)]
     {
-        let mut c = Command::new("cmd");
-        c.arg("/C").arg(command);
-        c
+        // Git Bash puts its own folder on the PATH of what it starts. The `bash.exe` in System32 is another one (WSL), so
+        // only a `bash` with Git's `sh` beside it counts.
+        let bash = std::env::var_os("PATH").filter(|_| !powershell).and_then(|path| {
+            std::env::split_paths(&path).find(|d| d.join("sh.exe").is_file() && d.join("bash.exe").is_file()).map(|d| d.join("bash.exe"))
+        });
+        match bash {
+            Some(bash) => {
+                let mut c = Command::new(bash);
+                c.arg("-c").arg(command);
+                vec![c]
+            }
+            None => ["pwsh.exe", "powershell.exe"]
+                .map(|exe| {
+                    let mut c = Command::new(exe);
+                    c.args(["-NoProfile", "-NonInteractive", "-Command"]).arg(command);
+                    c
+                })
+                .into(),
+        }
     }
     #[cfg(not(windows))]
     {
+        let _ = powershell;
         let mut c = Command::new("sh");
         c.arg("-c").arg(command);
-        c
+        vec![c]
     }
 }
 
@@ -134,9 +163,11 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
 }
 
 /// Run the previous command with the same stdin and pass its stdout through untouched.
-fn run_previous(command: &str, input: Vec<u8>) -> i32 {
-    let spawned = shell(command).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn();
-    let Ok(mut child) = spawned else { return 0 };
+fn run_previous(command: &str, powershell: bool, input: Vec<u8>) -> i32 {
+    let spawned = shells(command, powershell)
+        .iter_mut()
+        .find_map(|c| c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().ok());
+    let Some(mut child) = spawned else { return 0 };
     if let Some(mut stdin) = child.stdin.take() {
         // Written from a thread so a large input and a large output cannot deadlock.
         thread::spawn(move || {
@@ -164,7 +195,7 @@ fn statusline_mode(args: Args, start: Instant) -> i32 {
         thread::spawn(move || {
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 if let Some(body) = allowlist::filter_statusline(&copy) {
-                    send(&args, &body, "claude", start);
+                    send(&args, &body, "claude", "", start);
                 }
             }));
             let _ = done_tx.send(());
@@ -176,7 +207,7 @@ fn statusline_mode(args: Args, start: Instant) -> i32 {
         .and_then(previous_command)
         .or_else(|| args.prev_cmd.clone().filter(|c| !c.trim().is_empty()));
     let code = match prev {
-        Some(cmd) => run_previous(&cmd, input),
+        Some(cmd) => run_previous(&cmd, args.powershell, input),
         None => 0,
     };
     // A healthy receiver answers in milliseconds. A slow or hung one must not hold up a status line redraw:

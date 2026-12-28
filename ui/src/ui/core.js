@@ -141,6 +141,7 @@ export const onSnapshot = (cb) => listen("bh:snapshot", cb);
 export const onMoment = (cb) => listen("bh:moment", cb);
 export const onSettings = (cb) => listen("bh:settings", cb);
 export const onWorldInputs = (cb) => listen("bh:world-inputs", cb);
+export const onHistory = (cb) => listen("bh:history", cb);
 export const onConnectStatus = (cb) => listen("bh:connect-status", cb);
 
 // ---------------------------------------------------------------------------------------------
@@ -166,8 +167,8 @@ export async function getSettings() {
  * Save the WHOLE Settings v1 object (never a partial patch, so the core writes it atomically or
  * not at all). Resolves { ok: true, settings } or { ok: false, error }.
  */
-export async function setSettings(settings) {
-  const r = await call("bh_set_settings", { settings });
+export async function setSettings(settings, base) {
+  const r = await call("bh_set_settings", { settings, base });
   if (r.noCore) {
     localSettings = clone(settings);
     emitLocal("bh:settings", localSettings);
@@ -185,6 +186,12 @@ export async function getWorldInputs() {
   return boot().world_inputs || null;
 }
 
+/** The opt-in history import: { state: "off" | "reading" | "done" | "nothing" | "failed", done?, total? }. */
+export async function history() {
+  const r = await call("bh_history");
+  return r.ok && r.value ? r.value : { state: "off" };
+}
+
 export async function open(surface) {
   if (!OPEN_SURFACES.includes(surface)) return;
   await call("bh_open", { surface });
@@ -193,6 +200,18 @@ export async function open(surface) {
 export async function close() {
   const r = await call("bh_close");
   if (r.noCore && typeof window !== "undefined") window.dispatchEvent(new CustomEvent("bh-demo-close"));
+}
+
+/** Agent id to the name of the app it runs in ("Terminal"), for the agents that can be reached. */
+export async function agentApps() {
+  const r = await call("bh_agent_apps");
+  return r.ok && r.value && typeof r.value === "object" ? r.value : {};
+}
+
+/** Bring the app forward that an agent runs in. False when it cannot be found any more. */
+export async function goToAgent(agent) {
+  const r = await call("bh_go_to_agent", { agent });
+  return r.ok && r.value === true;
 }
 
 // Hook connections (WP-11 commands, implemented in app/src-tauri/src/connect.rs).

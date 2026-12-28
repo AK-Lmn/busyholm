@@ -45,7 +45,7 @@
 
     <section data-step="choose" aria-labelledby="h-choose" hidden>
       <h1 id="h-choose" class="ob-title" tabindex="-1">Connect your agents</h1>
-      <p class="ob-lede">Hooks let a resident ring the bell and raise a flag when your agent needs you. Only event types, ids, timings and counts ever leave the agent process; content is discarded inside the shim, and Busyholm makes no outbound network connections; loopback only.</p>
+      <p class="ob-lede">Hooks let a resident ring the bell and raise a flag when your agent needs you. Only event types, ids, timings, counts and which app the agent runs in ever leave the agent process; content is discarded inside the shim, and Busyholm makes no outbound network connections; loopback only.</p>
       <fieldset class="ob-parts" id="ob-parts">
         <legend class="sr-only">Choose what to connect</legend>
       </fieldset>
@@ -74,8 +74,9 @@
 
     <section data-step="backfill" aria-labelledby="h-backfill" hidden>
       <h1 id="h-backfill" class="ob-title" tabindex="-1">Start from your past activity?</h1>
-      <p class="ob-lede">Busyholm can read your agents' recent activity logs and transcripts to count sessions and finished turns and give the island a head start. It never keeps, shows or sends their text, prompts, replies or code.</p>
-      <label class="ob-check"><input type="checkbox" id="ob-backfill"><span><strong>Import past counts</strong><small>A small, capped head start. You can turn it off later.</small></span></label>
+      <p class="ob-lede">Busyholm can read the Claude Code and Codex logs of the last 30 days on this computer. It keeps only counts: finished turns, sessions and working time. It never keeps, shows or sends text, names, projects or code.</p>
+      <label class="ob-check"><input type="checkbox" id="ob-backfill"><span><strong>Import past counts</strong><small>Your island gets a Founders' Stone and some first materials. It runs in the background, and you can stop it in Settings under Privacy.</small></span></label>
+      <p class="ob-error" id="ob-backfill-error" role="alert" hidden></p>
     </section>
 
     <section data-step="strip" aria-labelledby="h-strip" hidden>
@@ -83,7 +84,7 @@
       <p class="ob-lede" id="ob-strip-lede">The island sits in a thin strip along the bottom of your screen, just above the Dock or taskbar. It never takes keyboard focus; the Busyholm window and the tray menu are there for keyboard use.</p>
       <fieldset class="ob-choice" id="ob-layer">
         <legend>Layer</legend>
-        <label><input type="radio" name="layer" value="on_top"><span><strong>On top of windows</strong><small>Recommended. Clicks pass through everywhere except the residents.</small></span></label>
+        <label><input type="radio" name="layer" value="on_top"><span><strong>On top of windows</strong><small>Recommended. Clicks pass through<span class="mac-only">, except on the bell and the residents that wait for you</span>.</small></span></label>
         <label><input type="radio" name="layer" value="behind_windows"><span><strong>Behind windows (experimental)</strong><small>Sits under your windows and comes up when an agent needs you.</small></span></label>
       </fieldset>
       <fieldset class="ob-choice ob-sizes" id="ob-height">
@@ -103,6 +104,7 @@
     </section>
   </main>
 
+  <p class="ob-error" id="ob-finish-error" role="alert" hidden></p>
   <footer class="ob-foot">
     <div class="ob-dots" id="ob-dots" aria-hidden="true"></div>
     <p class="sr-only" id="ob-progress" aria-live="polite"></p>

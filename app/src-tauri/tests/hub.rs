@@ -10,10 +10,11 @@ use busyholm_app::hub::*;
 use busyholm_contracts::{Moment, Snapshot};
 
 #[derive(Default)]
-struct Rec { snaps: Mutex<Vec<(Instant, u64)>>, moments: Mutex<Vec<(Instant, u64)>>, notes: Mutex<Vec<String>> }
+struct Rec { feed: Mutex<Vec<u64>>, snaps: Mutex<Vec<(Instant, u64)>>, moments: Mutex<Vec<(Instant, u64)>>, notes: Mutex<Vec<String>> }
 impl Outlet for Rec {
+    fn observe_snapshot(&self, s: &Snapshot) { self.feed.lock().unwrap().push(s.t); }
     fn snapshot(&self, s: &Snapshot) { self.snaps.lock().unwrap().push((Instant::now(), s.t)); }
-    fn moment(&self, m: &Moment) { self.moments.lock().unwrap().push((Instant::now(), m.t)); }
+    fn moment(&self, m: &Moment) { self.feed.lock().unwrap().push(m.t); self.moments.lock().unwrap().push((Instant::now(), m.t)); }
     fn note(&self, e: &str, _d: serde_json::Value) { self.notes.lock().unwrap().push(e.to_string()); }
 }
 
@@ -49,12 +50,17 @@ fn start(items: Vec<(Duration, Feed)>) -> (Hub, Arc<Rec>, Arc<Mutex<Vec<Instant>
 #[test]
 fn snapshots_are_coalesced_to_4_per_second_and_the_newest_arrives() {
     let items: Vec<_> = (0..100).map(|i| (Duration::from_millis(10), Feed::Snapshot(snap(T0 + i)))).collect();
-    let (hub, rec, _) = start(items);
-    std::thread::sleep(Duration::from_millis(1700));
+    let (hub, rec, sent) = start(items);
+    // A busy machine sleeps much longer than 10 ms at a time, so wait for the end and not for a fixed time.
+    let newest = || rec.snaps.lock().unwrap().last().map(|s| s.1);
+    let limit = Instant::now() + Duration::from_secs(30);
+    while newest() != Some(T0 + 99) && Instant::now() < limit { std::thread::sleep(Duration::from_millis(20)); }
+    let sent = sent.lock().unwrap().clone();
+    let most = (sent[sent.len() - 1] - sent[0]).as_millis() / 250 + 3;
     let snaps = rec.snaps.lock().unwrap().clone();
     hub.shutdown();
     assert!(!snaps.is_empty(), "something was delivered");
-    assert!(snaps.len() <= 7, "at most about 4 per second over ~1.2 s, got {}", snaps.len());
+    assert!(snaps.len() as u128 <= most, "at most about 4 per second, so {most}, got {}", snaps.len());
     for w in snaps.windows(2) {
         assert!(w[1].0 - w[0].0 >= Duration::from_millis(240), "deliveries at least 250 ms apart");
     }
@@ -69,6 +75,9 @@ fn moments_are_relayed_immediately_and_in_order() {
     let (hub, rec, sent) = start(items);
     std::thread::sleep(Duration::from_millis(600));
     hub.shutdown();
+    let mut expected = vec![T0];
+    for i in 0..5 { expected.extend([T0 + 10 + i, T0 + 100 + i]); }
+    assert_eq!(*rec.feed.lock().unwrap(), expected, "notification order before coalescing");
     let moments = rec.moments.lock().unwrap().clone();
     assert_eq!(moments.iter().map(|m| m.1).collect::<Vec<_>>(), (0..5).map(|i| T0 + 100 + i).collect::<Vec<_>>());
     let sent = sent.lock().unwrap().clone();

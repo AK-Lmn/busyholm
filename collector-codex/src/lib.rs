@@ -5,9 +5,9 @@ mod process;
 mod tail;
 mod watch;
 
-pub use decode::{Diagnostics, RolloutStream};
+pub use decode::{history, Diagnostics, HistoryLine, RolloutStream};
 pub use process::{match_process, process_event, ProcessMatch};
-pub use tail::{RolloutTailer, TailCheckpoint};
+pub use tail::{rollout_name, RolloutTailer, TailCheckpoint};
 
 use std::{collections::BTreeMap, ffi::OsString, path::{Path, PathBuf}, time::{Duration, Instant}};
 use collector::{Adapter, AdapterContext, AdapterError, Waits};

@@ -2,7 +2,7 @@ use std::{collections::BTreeMap,io::{self,Read},net::{Ipv4Addr,SocketAddrV4},pat
 use busyholm_contracts::{AgentEvent,Validate,agent_event::{EventKind,EventSource,EventDetail,EventUsage,EventLimit,ErrorClass,Notification,StopReason,EndReason},common::{Tool,Host,Confidence,Version,Activity,Provider,Window,LimitWindow}};
 use serde::{Serialize,Deserialize};
 use tiny_http::{Server,Request,Response,Method};
-use crate::{Adapter,AdapterContext,AdapterError,Clock,EventSender,SendError,private_io};
+use crate::{Adapter,AdapterContext,AdapterError,Clock,EventSender,SendError,private_io,origin::{Origin,OriginSink,APP_HEADER,PARENT_HEADER}};
 
 pub const TOKEN_HEADER:&str="X-Busyholm-Token";
 pub const AGENT_HEADER:&str="X-Busyholm-Agent";
@@ -128,7 +128,7 @@ fn guarded<T>(f:impl FnOnce()->T)->Option<T> {
 }
 /// Equal-length byte comparison that does not stop at the first difference.
 fn same(a:&str,b:&str)->bool {a.len()==b.len()&&a.bytes().zip(b.bytes()).fold(0u8,|d,(x,y)|d|(x^y))==0}
-fn handle(mut r:Request,info:&RuntimeInfo,mapper:&dyn HookMapper,sender:&EventSender) {
+fn handle(mut r:Request,info:&RuntimeInfo,mapper:&dyn HookMapper,sender:&EventSender,origins:Option<&OriginSink>) {
     let path_ok=same(r.url(),&format!("/e/{}",info.secret));
     // Browser and rebinding checks come first, so a cross-origin page learns nothing about the secret path.
     let code=if r.headers().iter().any(|h|h.field.equiv("Origin"))
@@ -146,13 +146,22 @@ fn handle(mut r:Request,info:&RuntimeInfo,mapper:&dyn HookMapper,sender:&EventSe
             else if bytes.len()>MAX_BODY{413}
             else {
                 // A panic inside an adapter must not kill a receiver thread: two hostile bodies would stop all hooks.
-                match guarded(||mapper.map(tool,&bytes)) {None|Some(Err(_))=>400,Some(Ok(events))=>match sender.send_batch(events){Ok(())=>204,Err(SendError::Full|SendError::Closed)=>503,Err(SendError::InvalidEvent)=>400}}
+                match guarded(||mapper.map(tool,&bytes)) {None|Some(Err(_))=>400,Some(Ok(events))=>{
+                    if let Some((sink,origin))=origins.zip(Origin::parse(header(&r,PARENT_HEADER),header(&r,APP_HEADER))) {
+                        let mut agents:Vec<&str>=events.iter().map(|e|e.instance.as_str()).collect();agents.sort_unstable();agents.dedup();
+                        let _=guarded(||sink(&agents,&origin));
+                    }
+                    match sender.send_batch(events){Ok(())=>204,Err(SendError::Full|SendError::Closed)=>503,Err(SendError::InvalidEvent)=>400}}}
             }
         };
     let _=r.respond(Response::empty(code));
 }
 impl Receiver {
     pub fn start(path:&Path,keys:ReceiverCredentials,mapper:Arc<dyn HookMapper>,sender:EventSender)->io::Result<Self> {
+        Self::start_with_origins(path,keys,mapper,sender,None)
+    }
+    /// Like `start`; `origins` hears which app each accepted hook came from.
+    pub fn start_with_origins(path:&Path,keys:ReceiverCredentials,mapper:Arc<dyn HookMapper>,sender:EventSender,origins:Option<OriginSink>)->io::Result<Self> {
         if !keys.valid(){return Err(io::ErrorKind::InvalidInput.into());}
         install_quiet_panic_hook();
         let mut selected=None;
@@ -161,8 +170,8 @@ impl Receiver {
         let (server,port)=selected.ok_or(io::ErrorKind::AddrInUse)?;
         let runtime=RuntimeInfo{v:1,port,secret:keys.secret,token:keys.token};private_io::atomic_json(path,&runtime)?;
         let stopping=Arc::new(AtomicBool::new(false));let mut threads=Vec::new();
-        for _ in 0..2 {let server=server.clone();let stopping=stopping.clone();let info=runtime.clone();let mapper=mapper.clone();let sender=sender.clone();
-            threads.push(thread::spawn(move||{while !stopping.load(Ordering::Acquire){match server.recv_timeout(std::time::Duration::from_secs(1)){Ok(Some(r))=>handle(r,&info,mapper.as_ref(),&sender),Ok(None)=>{},Err(_)=>break}}}));}
+        for _ in 0..2 {let server=server.clone();let stopping=stopping.clone();let info=runtime.clone();let mapper=mapper.clone();let sender=sender.clone();let origins=origins.clone();
+            threads.push(thread::spawn(move||{while !stopping.load(Ordering::Acquire){match server.recv_timeout(std::time::Duration::from_secs(1)){Ok(Some(r))=>handle(r,&info,mapper.as_ref(),&sender,origins.as_ref()),Ok(None)=>{},Err(_)=>break}}}));}
         Ok(Self{server,stopping,threads,runtime,path:path.to_owned()})
     }
     pub fn runtime(&self)->&RuntimeInfo {&self.runtime}

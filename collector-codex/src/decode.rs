@@ -1,4 +1,4 @@
-use collector::{AdapterContext, AdapterError, Call, Waits};
+use collector::{AdapterContext, AdapterError, Call, Waits, history::{number, Kind, Record}};
 use collector::contracts::{AgentEvent, Validate, agent_event::{EventDetail, EventKind, EventLimit,
     EventSource, EventUsage, EndReason, StopReason}, common::{Activity, Confidence, Host,
     LimitWindow, Tool, Version, Window}};
@@ -135,15 +135,19 @@ struct ThreadSpawn<'a> { #[serde(default, borrow)] parent_thread_id: Option<&'a 
 
 fn usable_id(id: Option<&str>) -> Option<&str> { id.filter(|id| !id.is_empty() && id.len() <= MAX_RAW_ID) }
 
+fn parent_id<'a>(meta: &Meta<'a>) -> Option<&'a str> {
+    let nested = || meta.source.and_then(|s| serde_json::from_str::<SpawnSource<'_>>(s.get()).ok())
+        .and_then(|s| s.subagent).and_then(|s| s.thread_spawn).and_then(|s| s.parent_thread_id);
+    usable_id(meta.parent_thread_id.or_else(nested))
+}
+
 fn session(meta: Meta<'_>, ctx: &AdapterContext, root: &str) -> Option<Session> {
     // Codex's canonical rollout identity is payload.id. session_id is a legacy fallback.
     let raw = usable_id(meta.id).or_else(|| usable_id(meta.session_id))?;
     let host = meta.source.and_then(|s| serde_json::from_str::<NamedHost>(s.get()).ok())
         .map(Host::from).unwrap_or(Host::Other);
-    let nested_parent = meta.source.and_then(|s| serde_json::from_str::<SpawnSource<'_>>(s.get()).ok())
-        .and_then(|s| s.subagent).and_then(|s| s.thread_spawn).and_then(|s| s.parent_thread_id);
     let instance = ctx.instance(Tool::Codex, raw);
-    let parent = usable_id(meta.parent_thread_id.or(nested_parent)).map(|id| ctx.instance(Tool::Codex, id))
+    let parent = parent_id(&meta).map(|id| ctx.instance(Tool::Codex, id))
         .filter(|parent| parent != &instance);
     let session_id = parent.clone().unwrap_or_else(|| instance.clone());
     let account_id = usable_id(meta.creator_account_id).map(|id| ctx.instance(Tool::Codex, &format!("account:{id}")));
@@ -267,7 +271,7 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
                 diag.unknown_events = diag.unknown_events.saturating_add(1); return Some(Vec::new());
             }
             let Some(session) = stream.session.clone() else { return Some(Vec::new()); };
-            let turn_id = usable_id(message.turn_id).map(|id| ctx.instance(Tool::Codex, &format!("turn:{}:{id}",session.session_id)));
+            let turn_id = usable_id(message.turn_id).map(|id| ctx.instance(Tool::Codex, &format!("turn:{}:{id}",session.instance)));
             let mut event = match message.kind {
                 MessageKind::Started => base(&session, EventKind::TurnStart, EventSource::Log, ctx, et),
                 MessageKind::Complete => {
@@ -301,6 +305,40 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
         },
         _ => Some(Vec::new()),
     }
+}
+
+/// One rollout line for the opt-in history import. Bad and unknown lines are `None`.
+pub enum HistoryLine {
+    /// The first one names the file.
+    Header { main: bool },
+    Record(Record),
+}
+
+/// Reads the kind, the time and the turn id; the rest of the payload is skipped while parsing.
+pub fn history(line: &[u8]) -> Option<HistoryLine> {
+    let envelope: Envelope<'_> = serde_json::from_slice(line).ok()?;
+    let at = source_time(envelope.timestamp.and_then(|raw| serde_json::from_str(raw.get()).ok()));
+    let kind = match envelope.kind {
+        EnvelopeKind::SessionMeta => {
+            let meta: Meta<'_> = serde_json::from_str(envelope.payload?.get()).ok()?;
+            return Some(HistoryLine::Header { main: parent_id(&meta).is_none() });
+        },
+        EnvelopeKind::ResponseItem => Kind::Work,
+        EnvelopeKind::Event => {
+            let message: Message<'_> = serde_json::from_str(envelope.payload?.get()).ok()?;
+            // A fork copies the turns of its origin with their ids; without an id the time has to do.
+            let id = || usable_id(message.turn_id).map(number).or(at).unwrap_or(0);
+            match message.kind {
+                MessageKind::Started => Kind::Prompt,
+                MessageKind::Complete => Kind::End(id()),
+                MessageKind::Aborted => Kind::Interrupted(id()),
+                MessageKind::Tokens | MessageKind::Item => Kind::Work,
+                _ => return None,
+            }
+        },
+        _ => return None,
+    };
+    Some(HistoryLine::Record(Record { at: at?, kind }))
 }
 
 fn token_events(stream: &mut RolloutStream, session: &Session, message: Message<'_>, et: Option<u64>, ctx: &AdapterContext,
@@ -412,8 +450,8 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
     let host = hook.host.map(Host::from).or_else(|| described.map(|s| s.host)).unwrap_or(Host::Cli);
     let account_id = usable_id(hook.account_id).map(|id| ctx.instance(Tool::Codex, &format!("account:{id}")))
         .or_else(|| described.and_then(|s| s.account_id.clone()));
-    // A thread the rollout already described keeps its parent and session id, so hook and log events (and their
-    // turn ids) agree.
+    // A thread the rollout already described keeps its parent and session id, so hook and log events agree. A turn
+    // id is scoped by the thread itself: a hook can come before the rollout has told about a parent.
     let session = Session { parent: cached.map_or(parent, |s| s.parent.clone()),
         session_id: cached.map_or(main, |s| s.session_id.clone()), instance, host, root_id: root.into(), account_id };
     let kind = match hook.hook_event_name {
@@ -428,7 +466,7 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
         HookKind::Unknown => unreachable!(),
     };
     let mut event = base(&session, kind, EventSource::Hook, ctx, source_time(hook.timestamp));
-    event.turn_id = usable_id(hook.turn_id).map(|id| ctx.instance(Tool::Codex, &format!("turn:{}:{id}",session.session_id)));
+    event.turn_id = usable_id(hook.turn_id).map(|id| ctx.instance(Tool::Codex, &format!("turn:{}:{id}",session.instance)));
     let call_id = usable_id(hook.request_id.or(hook.tool_use_id).or(hook.call_id)).map(|id| request_id(&session, id, ctx));
     if matches!(kind, EventKind::NeedsPermission | EventKind::ToolEnd) {
         event.request_id = call_id.clone();

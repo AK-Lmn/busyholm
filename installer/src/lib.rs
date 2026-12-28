@@ -36,6 +36,7 @@ pub enum InstallError {
     WrongShape { path: PathBuf, detail: String },
     NotUtf8 { path: PathBuf },
     ChangedSincePreview { path: PathBuf },
+    ChangedDuringApply { path: PathBuf },
     Symlink { path: PathBuf },
     NotRegularFile { path: PathBuf },
     TooLarge { path: PathBuf },
@@ -46,6 +47,8 @@ pub enum InstallError {
     /// The part is recorded in `old`, in another folder than `now`.
     Elsewhere { old: PathBuf, now: PathBuf },
     ToolNotFound { dir: PathBuf },
+    /// Windows: the hook line of Codex cannot be written safely, because of `what` in the path of the data folder.
+    CodexFolder { what: String },
     PluginSource { detail: String },
     Foreign { path: PathBuf, detail: String },
     Verify { path: PathBuf, detail: String },
@@ -59,6 +62,7 @@ impl std::fmt::Display for InstallError {
             WrongShape { path, detail } => write!(f, "{} has an unexpected shape ({detail}); nothing was changed", path.display()),
             NotUtf8 { path } => write!(f, "{} is not valid UTF-8; nothing was changed", path.display()),
             ChangedSincePreview { path } => write!(f, "{} changed after the preview; nothing was written", path.display()),
+            ChangedDuringApply { path } => write!(f, "{} changed while applying the plan. This file was left alone. Earlier changes may have been saved. Please preview again.", path.display()),
             Symlink { path } => write!(f, "{} is a symbolic link, and Busyholm does not follow links here; replace the link with the real file or folder, then try again", path.display()),
             NotRegularFile { path } => write!(f, "{} is not a regular file", path.display()),
             TooLarge { path } => write!(f, "{} is unusually large; nothing was changed", path.display()),
@@ -68,6 +72,7 @@ impl std::fmt::Display for InstallError {
             Manifest { detail } => write!(f, "install manifest: {detail}"),
             Elsewhere { old, now } => write!(f, "Busyholm is still connected in {}, so disconnect that before you connect {}.", old.display(), now.display()),
             ToolNotFound { dir } => write!(f, "{} does not exist; is the tool installed?", dir.display()),
+            CodexFolder { what } => write!(f, "Codex cannot be connected on this computer, because the path of Busyholm's data folder has {what} in it and Windows would read that as part of a command."),
             PluginSource { detail } => write!(f, "plugin source: {detail}"),
             Foreign { path, detail } => write!(f, "{}: {detail}", path.display()),
             Verify { path, detail } => write!(f, "internal check failed for {} ({detail}); nothing was written", path.display()),
@@ -217,6 +222,8 @@ pub struct FilePlan {
     manifest_after: InstallManifest,
 }
 
+type Rechecks = Vec<(PathBuf, Option<Vec<u8>>)>;
+
 #[derive(Debug, Clone)]
 pub struct Plan {
     pub files: Vec<FilePlan>,
@@ -224,6 +231,8 @@ pub struct Plan {
     pub notes: Vec<String>,
     /// Install plans record ownership BEFORE touching a file; disconnect plans drop it AFTER.
     install: bool,
+    /// Files left alone whose contents the plan still depends on.
+    recheck: Rechecks,
     manifest_before: InstallManifest,
     pub manifest_final: InstallManifest,
 }
@@ -258,8 +267,35 @@ impl Plan {
 // the installer
 // ---------------------------------------------------------------------------------------------
 
+/// What runs the command lines we write (a status line, a Codex hook).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shell {
+    /// `sh`: macOS and Linux.
+    Posix,
+    /// Windows with Git Bash, which Claude Code uses for a status line when it finds it.
+    GitBash,
+    /// Windows without it: Claude Code uses PowerShell.
+    PowerShell,
+}
+
+impl Shell {
+    /// Looks for Git Bash where Claude Code does: its own variable, beside `git` on the PATH, the usual folders.
+    fn detect() -> Shell {
+        if !cfg!(windows) {
+            return Shell::Posix;
+        }
+        let dir = |k: &str| std::env::var_os(k).map(PathBuf::from);
+        let beside_git = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).find(|d| d.join("git.exe").is_file()));
+        let found = dir("CLAUDE_CODE_GIT_BASH_PATH").is_some_and(|p| p.is_file())
+            || beside_git.and_then(|d| Some(d.parent()?.join("bin"))).is_some_and(|d| d.join("bash.exe").is_file())
+            || [("ProgramFiles", "Git"), ("LOCALAPPDATA", "Programs\\Git")].iter().any(|(k, git)| dir(k).is_some_and(|d| d.join(git).join("bin").join("bash.exe").is_file()));
+        if found { Shell::GitBash } else { Shell::PowerShell }
+    }
+}
+
 pub struct Installer {
     pub layout: Layout,
+    shell: Shell,
     clock: Box<dyn Fn() -> u64>,
 }
 
@@ -304,7 +340,11 @@ enum Spec {
 
 impl Installer {
     pub fn new(layout: Layout) -> Installer {
-        Installer { layout, clock: Box::new(now_ms) }
+        Installer { layout, shell: Shell::detect(), clock: Box::new(now_ms) }
+    }
+    pub fn with_shell(mut self, shell: Shell) -> Installer {
+        self.shell = shell;
+        self
     }
     pub fn with_clock(mut self, clock: Box<dyn Fn() -> u64>) -> Installer {
         self.clock = clock;
@@ -375,16 +415,49 @@ impl Installer {
 
     /// Codex: shell form (Codex has no `args` field), so every word is quoted. Codex trusts hooks by hash, so
     /// this text is deterministic for a given install.
+    fn codex_command(&self, tag: &str) -> String {
+        let shim = path_string(&self.layout.shim_path());
+        if self.shell == Shell::Posix {
+            let words = std::iter::once(shim).chain(self.hook_args("codex", tag));
+            return words.map(|w| fsio::shell_quote(&w)).collect::<Vec<_>>().join(" ");
+        }
+        // On Windows, Codex uses PowerShell or cmd. This runs in both, also with a space or a bracket in the path, but only
+        // with a single pair of quotes: so the helper finds the runtime file by itself, in the folder above its own.
+        // Some folder names still break it: see `codex_refusal`.
+        format!("cmd /c \"{shim}\" hook --agent codex --owner {tag}")
+    }
+
+    /// Why Codex cannot be connected here, if so. Its line has to read the same in `cmd` and in PowerShell, and no way of
+    /// quoting does that for every folder name. Each rule is from `shim/tests/e2e_windows.rs` or the list in DECISIONS.md.
+    pub fn codex_refusal(&self) -> Option<InstallError> {
+        if self.shell == Shell::Posix {
+            return None;
+        }
+        let shim = path_string(&self.layout.shim_path());
+        let quotes = ['\u{201c}', '\u{201d}', '\u{201e}'];
+        // `cmd` drops the quotes around a path without a space, and around one with a space and an `@`.
+        let bare = |c: char| !shim.contains(' ') && matches!(c, '(' | ',' | ';' | '=');
+        let at = |c: char| c == '@' && shim.contains(char::is_whitespace);
+        let bad = shim.chars().find(|&c| matches!(c, '$' | '`' | '&' | '^') || quotes.contains(&c) || bare(c) || at(c));
+        let what = match bad {
+            Some('@') => "\"@\" and a space".to_string(),
+            Some(c) => format!("\"{c}\""),
+            // `%NAME%` is filled in, and which names exist can change at any time.
+            None if shim.matches('%').count() > 1 => "two \"%\"".to_string(),
+            None => return None,
+        };
+        Some(InstallError::CodexFolder { what })
+    }
+
     fn codex_groups(&self, tag: &str) -> Vec<(String, J)> {
-        let shim = fsio::shell_quote(&path_string(&self.layout.shim_path()));
-        let rest = self.hook_args("codex", tag).iter().map(|w| fsio::shell_quote(w)).collect::<Vec<_>>().join(" ");
+        let command = self.codex_command(tag);
         CODEX_EVENTS
             .iter()
             .map(|ev| {
                 let short = matches!(*ev, "SessionEnd" | "Interrupt");
                 let handler = J::Obj(vec![
                     ("type".into(), J::Str("command".into())),
-                    ("command".into(), J::Str(format!("{shim} {rest}"))),
+                    ("command".into(), J::Str(command.clone())),
                     ("async".into(), J::Bool(true)),
                     ("timeout".into(), J::Num(if short { "3" } else { "5" }.into())),
                 ]);
@@ -393,7 +466,28 @@ impl Installer {
             .collect()
     }
 
-    fn statusline_command(&self, tag: &str, replaced: Option<(&str, &str)>) -> String {
+    /// Disconnect takes out only a line with this text or with the hash in its record (`plan_config_remove`).
+    fn statusline_command(&self, shell: Shell, tag: &str, replaced: Option<(&str, &str)>) -> String {
+        if shell == Shell::PowerShell {
+            // PowerShell ends such a word at any of its single quotes, also the curly ones. Doubled, each is itself.
+            let q = |s: &str| {
+                let quote = |c| matches!(c, '\'' | '\u{2018}'..='\u{201b}');
+                format!("'{}'", s.chars().flat_map(|c| std::iter::repeat_n(c, if quote(c) { 2 } else { 1 })).collect::<String>())
+            };
+            let shim = q(&path_string(&self.layout.shim_path()));
+            let runtime = q(&path_string(&self.layout.runtime_path()));
+            let (prev, or_else) = match replaced {
+                // `--shell` says what the saved command was written for.
+                Some((sha, cmd)) => (
+                    format!(" --prev-file {} --shell powershell", q(&path_string(&self.layout.backup_path(sha)))),
+                    // As text, like `eval` below: a `using` line or a `param` cannot stand inside a block. A command with
+                    // `$input` only runs through the helper: here the input would be gone.
+                    if ["$input", "${input}"].iter().any(|v| cmd.to_ascii_lowercase().contains(v)) { String::new() } else { format!(" else {{ Invoke-Expression {} }}", q(cmd)) },
+                ),
+                None => (String::new(), String::new()),
+            };
+            return format!("if (Test-Path -LiteralPath {shim}) {{ & {shim} statusline --runtime {runtime}{prev} --owner {tag} }}{or_else}");
+        }
         let shim = fsio::shell_quote(&path_string(&self.layout.shim_path()));
         let mut parts = vec![
             shim.clone(),
@@ -450,6 +544,7 @@ impl Installer {
 
     /// Plan an install. Writes nothing.
     pub fn plan_install(&self, comps: &[Component], sources: &Sources) -> Result<Plan, InstallError> {
+        self.check_installer_paths()?;
         let manifest_before = self.load_manifest()?;
         // The manifest has one entry per component: a second folder would replace the only record of the first.
         if let Some(e) = comps.iter().find_map(|c| self.layout.elsewhere(*c, &manifest_before)) {
@@ -461,8 +556,9 @@ impl Installer {
         let mut files: Vec<FilePlan> = Vec::new();
         let mut notes = Vec::new();
 
+        let mut recheck = Vec::new();
         if !comps.is_empty() {
-            self.plan_shim(&mut m, sources, &mut files)?;
+            self.plan_shim(&mut m, sources, &mut files, &mut recheck)?;
         }
         let want = |c: Component| comps.contains(&c);
 
@@ -483,9 +579,12 @@ impl Installer {
             // Parts that share a file share its recorded name too.
             let now = self.layout.claude_settings();
             let path = m.entries.iter().find(|e| same_file(&e.path, &now)).map_or(now, |e| PathBuf::from(&e.path));
-            self.plan_config_install(&mut m, &tag, &path, &self.layout.claude_dir, claude, &mut files)?;
+            self.plan_config_install(&mut m, &tag, &path, &self.layout.claude_dir, claude, &mut files, &mut recheck)?;
         }
         if want(Component::CodexHooks) {
+            if let Some(e) = self.codex_refusal() {
+                return Err(e);
+            }
             let spec = Spec::Hooks {
                 id: "codex-hooks",
                 tool: InstallTool::Codex,
@@ -493,23 +592,26 @@ impl Installer {
                 state: InstallState::PendingReview,
                 groups: self.codex_groups(&tag),
             };
-            self.plan_config_install(&mut m, &tag, &self.layout.codex_hooks(), &self.layout.codex_dir, vec![spec], &mut files)?;
+            self.plan_config_install(&mut m, &tag, &self.layout.codex_hooks(), &self.layout.codex_dir, vec![spec], &mut files, &mut recheck)?;
         }
         if want(Component::OpencodePlugin) {
-            self.plan_plugin_install(&mut m, sources, &mut files, &mut notes)?;
+            self.plan_plugin_install(&mut m, sources, &mut files, &mut notes, &mut recheck)?;
         }
         if m.entries.is_empty() {
             m.owner_tag = manifest_before.owner_tag.clone();
         }
-        Ok(Plan { files, notes, install: true, manifest_before, manifest_final: m })
+        // A later component must not fail manifest validation after earlier files were written.
+        m.validate().map_err(|e| InstallError::Manifest { detail: e.to_string() })?;
+        Ok(Plan { files, notes, install: true, recheck, manifest_before, manifest_final: m })
     }
 
-    fn plan_shim(&self, m: &mut InstallManifest, sources: &Sources, files: &mut Vec<FilePlan>) -> Result<(), InstallError> {
+    fn plan_shim(&self, m: &mut InstallManifest, sources: &Sources, files: &mut Vec<FilePlan>, recheck: &mut Rechecks) -> Result<(), InstallError> {
         let bytes = fsio::read_regular(&sources.shim_binary)?.ok_or_else(|| InstallError::Foreign { path: sources.shim_binary.clone(), detail: "the busyholm-hook binary to install does not exist".into() })?;
         let target = self.layout.shim_path();
         let old = fsio::read_regular(&target)?;
         let known = m.entries.iter().any(|e| e.target == InstallTarget::ShimBinary);
-        if old.as_deref() == Some(bytes.as_slice()) && known {
+        if known && old.as_deref() == Some(bytes.as_slice()) && shim_is_executable(&target) {
+            recheck.push((target, old));
             return Ok(());
         }
         let first = m.entries.iter().find(|e| e.target == InstallTarget::ShimBinary).cloned();
@@ -548,6 +650,7 @@ impl Installer {
         parent: &Path,
         specs: Vec<Spec>,
         files: &mut Vec<FilePlan>,
+        recheck: &mut Rechecks,
     ) -> Result<(), InstallError> {
         if !parent.is_dir() {
             return Err(InstallError::ToolNotFound { dir: parent.to_path_buf() });
@@ -571,10 +674,10 @@ impl Installer {
                     parts.push((spec, ch, None));
                 }
                 Spec::Status { .. } => {
-                    let make = |replaced: Option<(&str, &str)>| self.statusline_command(tag, replaced);
+                    let make = |replaced: Option<(&str, &str)>| self.statusline_command(self.shell, tag, replaced);
                     let si = ops::install_statusline(src, doc, &st, tag, &make, path)?;
                     // A wrapper without a record is a copy from another folder. Nothing here can put the user's own back.
-                    let wraps = doc.root.last("statusLine").is_some_and(|(_, m)| src[m.value.start()..m.value.end()].contains("--prev-cmd"));
+                    let wraps = doc.root.last("statusLine").is_some_and(|(_, m)| src[m.value.start()..m.value.end()].contains("--prev-file"));
                     if si.changes.unchanged > 0 && wraps && !m.entries.iter().any(|e| e.target == InstallTarget::ClaudeStatusline) {
                         let detail = "it already has a Busyholm status line around your own that Busyholm has no record of; put your own back in this file first. Nothing was changed";
                         return Err(InstallError::StatusLineUnsupported { path: path.to_path_buf(), detail: detail.into() });
@@ -592,6 +695,7 @@ impl Installer {
             })
             .collect();
         if !changed.iter().any(|c| *c) && !owned_missing.iter().any(|c| *c) {
+            recheck.push((path.to_path_buf(), old));
             return Ok(()); // already installed, nothing to do
         }
 
@@ -665,8 +769,14 @@ impl Installer {
             }
             match spec {
                 Spec::Hooks { .. } => {
-                    let events: Vec<&str> = ch.owned.iter().filter_map(|d| d.event.as_deref()).collect();
-                    summary.push(format!("adds Busyholm hooks for {} events ({}), each running busyholm-hook", events.len(), events.join(", ")));
+                    if !ch.added_events.is_empty() {
+                        let events = &ch.added_events;
+                        let noun = if events.len() == 1 { "event" } else { "events" };
+                        summary.push(format!("adds Busyholm hooks for {} {noun} ({}), each running busyholm-hook", events.len(), events.join(", ")));
+                    }
+                    if !ch.replaced_events.is_empty() {
+                        summary.push(format!("replaces existing Busyholm hook groups for {} and discards any edits to them", ch.replaced_events.join(", ")));
+                    }
                 }
                 Spec::Status { .. } => summary.push(if ch.owned.iter().any(|d| d.replaced_sha256.is_some()) {
                     "wraps your status line: your own command still runs and its output is passed through unchanged".to_string()
@@ -695,37 +805,41 @@ impl Installer {
         let fail = |detail: &str| InstallError::Verify { path: path.to_path_buf(), detail: detail.to_string() };
         let new_text = String::from_utf8(new_bytes.to_vec()).map_err(|_| fail("result is not UTF-8"))?;
         let Parsed::Doc(ndoc) = span::parse(&new_text).map_err(|_| fail("result is not valid JSON"))? else { return Err(fail("result is empty")) };
-        // removal on the result must give back the original document
+        // A reconnect can start with some of our hooks already present. Compare the user's
+        // settings on both sides, keeping every container that existed at preview time.
         let before = input.as_before();
-        let mut ch = Changes::default();
-        for (spec, _, replaced) in parts {
-            match spec {
-                Spec::Hooks { .. } => {
-                    let c = ops::remove_hooks(&new_text, &ndoc, tag, &before);
-                    ch.edits.extend(c.edits);
-                    ch.root_remove.extend(c.root_remove);
-                }
-                Spec::Status { .. } => {
-                    let c = ops::remove_statusline(&new_text, &ndoc, tag, replaced.as_deref(), None);
-                    ch.edits.extend(c.edits);
-                    ch.root_remove.extend(c.root_remove);
-                }
+        let without_ours = |text: &str, doc: &Doc, installed: bool| -> Result<Option<Value>, InstallError> {
+            let mut edits = Vec::new();
+            let mut remove = BTreeSet::new();
+            for (spec, changes, replaced) in parts {
+                let c = match spec {
+                    Spec::Hooks { .. } => ops::remove_hooks(text, doc, tag, &before, &|_| true),
+                    Spec::Status { .. } if installed && changes.unchanged == 0 => {
+                        ops::remove_statusline(text, doc, tag, replaced.as_deref(), None)
+                    }
+                    Spec::Status { .. } => continue,
+                };
+                edits.extend(c.edits);
+                remove.extend(c.root_remove);
             }
-        }
-        let mut edits = ch.edits;
-        if !ch.root_remove.is_empty() {
-            edits.extend(span::remove_spans(&span::member_spans(&ndoc.root), &ch.root_remove, ndoc.root.interior(), before.root_interior()));
-        }
-        span::sort_and_check(&mut edits).map_err(|e| fail(&e))?;
-        let back = span::apply(&new_text, &edits);
-        let (a, b) = (parse_value(&back), input.value());
+            if !remove.is_empty() {
+                edits.extend(span::remove_spans(&span::member_spans(&doc.root), &remove, doc.root.interior(), before.root_interior()));
+            }
+            if edits.is_empty() {
+                return Ok(parse_value(text));
+            }
+            span::sort_and_check(&mut edits).map_err(|e| fail(&e))?;
+            Ok(parse_value(&span::apply(text, &edits)))
+        };
+        let a = without_ours(&new_text, &ndoc, true)?;
+        let b = without_ours(&input.text, &input.doc, false)?;
         if a.is_none() || a != b {
             return Err(fail("removing our entries from the result does not give back the original document"));
         }
         Ok(())
     }
 
-    fn plan_plugin_install(&self, m: &mut InstallManifest, sources: &Sources, files: &mut Vec<FilePlan>, notes: &mut Vec<String>) -> Result<(), InstallError> {
+    fn plan_plugin_install(&self, m: &mut InstallManifest, sources: &Sources, files: &mut Vec<FilePlan>, notes: &mut Vec<String>, recheck: &mut Rechecks) -> Result<(), InstallError> {
         let path = self.layout.opencode_plugin();
         if !self.layout.opencode_dir.is_dir() {
             return Err(InstallError::ToolNotFound { dir: self.layout.opencode_dir.clone() });
@@ -740,9 +854,13 @@ impl Installer {
         let old = fsio::read_regular(&path)?;
         let entry = m.entries.iter().find(|e| e.target == InstallTarget::OpencodePlugin).cloned();
         match (&old, &entry) {
-            (Some(o), _) if *o == bytes && entry.is_some() => return Ok(()),
+            (Some(o), _) if *o == bytes && entry.is_some() => {
+                recheck.push((path, old));
+                return Ok(());
+            }
             (Some(o), Some(e)) if fsio::sha256_hex(o) != e.after.sha256 => {
                 notes.push(format!("{} was edited after install and is left as it is", path.display()));
+                recheck.push((path, old));
                 return Ok(());
             }
             (Some(_), None) => {
@@ -776,6 +894,7 @@ impl Installer {
 
     /// Plan a disconnect of `comps` (empty means everything in the manifest). Removes only entries we own.
     pub fn plan_disconnect(&self, comps: &[Component]) -> Result<Plan, InstallError> {
+        self.check_installer_paths()?;
         let manifest_before = self.load_manifest()?;
         let mut m = manifest_before.clone();
         let mut files: Vec<FilePlan> = Vec::new();
@@ -785,6 +904,7 @@ impl Installer {
             e.target != InstallTarget::ShimBinary && (comps.is_empty() || comps.iter().any(|c| c.target() == e.target))
         };
 
+        let mut recheck = Vec::new();
         // config files, grouped by path
         let mut paths: Vec<String> = Vec::new();
         for e in m.entries.iter().filter(|e| selected(e) && matches!(e.target, InstallTarget::ClaudeHooks | InstallTarget::ClaudeStatusline | InstallTarget::CodexHooks)) {
@@ -796,11 +916,12 @@ impl Installer {
             let all_here: Vec<ManifestEntry> = m.entries.iter().filter(|e| e.path == p).cloned().collect();
             let sel_here: Vec<ManifestEntry> = all_here.iter().filter(|e| selected(e)).cloned().collect();
             let all_selected = all_here.len() == sel_here.len();
-            let outcome = self.plan_config_remove(Path::new(&p), &tag, &sel_here, all_selected)?;
+            let outcome = self.plan_config_remove(Path::new(&p), &tag, &sel_here, all_selected, &mut notes)?;
             match outcome {
                 Outcome::Skipped(note) => notes.push(note),
-                Outcome::Dropped(note) => {
-                    notes.extend(note);
+                Outcome::Dropped(note, old) => {
+                    recheck.push((PathBuf::from(&p), old));
+                    notes.push(note);
                     m.entries.retain(|e| !(e.path == p && selected(e)));
                 }
                 Outcome::Plan(mut fp, kept) => {
@@ -815,16 +936,17 @@ impl Installer {
         for e in m.entries.clone().iter().filter(|e| selected(e) && e.target == InstallTarget::OpencodePlugin) {
             let path = PathBuf::from(&e.path);
             let old = fsio::read_regular(&path)?;
-            match old {
+            match &old {
                 None => {}
-                Some(bytes) if fsio::sha256_hex(&bytes) == e.after.sha256 => {
-                    let diff = diff::whole(&e.path, Some(&String::from_utf8_lossy(&bytes)), None);
+                Some(bytes) if fsio::sha256_hex(bytes) == e.after.sha256 => {
+                    let diff = diff::whole(&e.path, Some(&String::from_utf8_lossy(bytes)), None);
                     m.entries.retain(|x| x.id != e.id);
-                    files.push(FilePlan { path, target: InstallTarget::OpencodePlugin, diff, allowed: vec![], edits: vec![], new: None, note: None, old: Some(bytes), mode: 0o644, backups: vec![], manifest_after: m.clone() });
+                    files.push(FilePlan { path, target: InstallTarget::OpencodePlugin, diff, allowed: vec![], edits: vec![], new: None, note: None, old, mode: 0o644, backups: vec![], manifest_after: m.clone() });
                     continue;
                 }
                 Some(_) => notes.push(format!("{} was edited after install; it is left in place", e.path)),
             }
+            recheck.push((path, old));
             m.entries.retain(|x| x.id != e.id);
         }
 
@@ -842,9 +964,11 @@ impl Installer {
                         files.push(FilePlan { path, target: InstallTarget::ShimBinary, diff, allowed: vec![], edits: vec![], new: None, note: None, old: Some(bytes), mode: 0o755, backups: vec![], manifest_after: m.clone() });
                     } else {
                         notes.push(format!("{} was replaced after install; it is left in place", e.path));
+                        recheck.push((path, Some(bytes)));
                         m.entries.clear();
                     }
                 } else {
+                    recheck.push((path, None));
                     m.entries.clear();
                 }
             }
@@ -852,14 +976,14 @@ impl Installer {
         if m.entries.is_empty() {
             m.owner_tag = None;
         }
-        Ok(Plan { files, notes, install: false, manifest_before, manifest_final: m })
+        Ok(Plan { files, notes, install: false, recheck, manifest_before, manifest_final: m })
     }
 
-    fn plan_config_remove(&self, path: &Path, tag: &str, entries: &[ManifestEntry], all_selected: bool) -> Result<Outcome, InstallError> {
+    fn plan_config_remove(&self, path: &Path, tag: &str, entries: &[ManifestEntry], all_selected: bool, notes: &mut Vec<String>) -> Result<Outcome, InstallError> {
         let Some(old) = fsio::read_regular(path)? else {
             let away = !path.parent().is_some_and(Path::is_dir);
             let why = if away { "was not found; if its folder is on a disk that is away, the Busyholm entries are still in it" } else { "is already gone" };
-            return Ok(Outcome::Dropped(Some(format!("{} {why}", path.display()))));
+            return Ok(Outcome::Dropped(format!("{} {why}", path.display()), None));
         };
         // the entry that came first describes the file as the user had it
         let mut ordered: Vec<&ManifestEntry> = entries.iter().collect();
@@ -875,7 +999,7 @@ impl Installer {
         };
         let doc = match span::parse(&text) {
             Ok(Parsed::Doc(d)) => d,
-            Ok(Parsed::Empty { .. }) => return Ok(Outcome::Dropped(Some(format!("{} is empty now; nothing of ours is in it", path.display())))),
+            Ok(Parsed::Empty { .. }) => return Ok(Outcome::Dropped(format!("{} is empty now; nothing of ours is in it", path.display()), Some(old))),
             Err(_) => return Ok(Outcome::Skipped(format!("{} is not valid JSON now; left alone, nothing was removed", path.display()))),
         };
         let wants_hooks = entries.iter().any(|e| matches!(e.target, InstallTarget::ClaudeHooks | InstallTarget::CodexHooks));
@@ -922,6 +1046,12 @@ impl Installer {
         };
         let _ = (&before_text, &before_doc);
 
+        // Only what we wrote is ours to take: a hook of ours can hold a command of the user as well.
+        let hooks_of = entries.iter().find(|e| matches!(e.target, InstallTarget::ClaudeHooks | InstallTarget::CodexHooks));
+        let written = if hooks_of.is_some_and(|e| e.target == InstallTarget::CodexHooks) { self.codex_groups(tag) } else { self.claude_groups(tag) };
+        let recorded = hooks_of.and_then(|e| e.owned.as_deref()).unwrap_or_default();
+        let take = |handler: &Value| ops::has_only_our_words(handler, &written[0].1, recorded);
+
         let mut all = Changes::default();
         let (mut hooks_sel, mut status_sel) = (false, false);
         let mut kept: Vec<String> = Vec::new();
@@ -930,25 +1060,59 @@ impl Installer {
             match e.target {
                 InstallTarget::ClaudeHooks | InstallTarget::CodexHooks => {
                     hooks_sel = true;
-                    let c = ops::remove_hooks(&text, &doc, tag, &before);
+                    let c = ops::remove_hooks(&text, &doc, tag, &before, &take);
+                    let mut edited = ops::edited_hook_events(&text, &doc, tag, e.owned.as_deref().unwrap_or_default());
+                    edited.retain(|ev| !c.left_events.iter().any(|left| left == ev));
+                    if !edited.is_empty() {
+                        // Disconnect all displays the plan notes without the individual file diffs.
+                        notes.push(format!("Disconnect will remove the edited Busyholm hooks for {} in {}.", edited.join(", "), path.display()));
+                    }
+                    if !c.left_events.is_empty() {
+                        kept.push(e.id.clone());
+                        // Claude hooks carry Busyholm's args beside the command, so a wrapper that keeps them
+                        // has not finished what the sentence asks; Codex hooks are one shell line (no args).
+                        let args = if e.target == InstallTarget::ClaudeHooks { " with none of Busyholm's args" } else { "" };
+                        kept_notes.push(format!("the command of the Busyholm hooks for {} differs from what Busyholm would write now, because it was edited, an older copy came back or Busyholm's folder moved, so they were left in place. Your own command may be inside: put only your own command there{args}, or remove the hook if nothing in it is yours, then disconnect again.", c.left_events.join(", ")));
+                    }
                     all.removed += c.removed;
                     all.edits.extend(c.edits);
                     all.root_remove.extend(c.root_remove);
                 }
                 InstallTarget::ClaudeStatusline => {
+                    // A user who already removed or replaced the wrapper needs no backup to disconnect.
+                    if !ops::has_our_statusline(&text, &doc, tag) {
+                        continue;
+                    }
                     let owned = e.owned.as_ref().and_then(|o| o.first());
-                    let replaced = match owned.and_then(|o| o.replaced_sha256.clone()) {
-                        Some(sha) => match fsio::read_regular(&self.layout.backup_path(&sha))?.and_then(|b| String::from_utf8(b).ok()) {
+                    let sha = owned.and_then(|o| o.replaced_sha256.clone());
+                    let replaced = match &sha {
+                        Some(sha) => match fsio::read_regular(&self.layout.backup_path(sha))?
+                            .filter(|b| fsio::sha256_hex(b) == *sha)
+                            .and_then(|b| String::from_utf8(b).ok()) {
                             Some(t) => Some(t),
                             None => {
                                 // never block the other disconnects on a lost copy: leave this one in place and say so
                                 kept.push(e.id.clone());
-                                kept_notes.push("the saved copy of your previous status line is missing, so the Busyholm status line was left in place and its entry kept".to_string());
+                                kept_notes.push("the saved copy of your previous status line is missing or damaged, so the Busyholm status line was left in place and its entry kept".to_string());
                                 continue;
                             }
                         },
                         None => None,
                     };
+                    // A line from a restored file can hold another line of the user, and an edited one their own text.
+                    // A record with a replaced line was made when we wrote ours: its hash is enough, also when the data
+                    // folder has moved since. One without may have been made from a line that was there already.
+                    let prev = replaced.as_deref().and_then(ops::statusline_command);
+                    // On Windows it may have been written for the other shell: Git came or went since.
+                    let ours = [self.shell, Shell::GitBash, Shell::PowerShell].map(|shell| self.statusline_command(shell, tag, sha.as_deref().zip(prev.as_deref())));
+                    let now = doc.root.last("statusLine").and_then(|(_, m)| ops::statusline_command(&text[m.value.start()..m.value.end()]));
+                    let known = now.is_some_and(|now| ours.contains(&now));
+                    if !known && !(sha.is_some() && ops::statusline_hash(&text, &doc) == owned.map(|o| o.sha256.clone())) {
+                        kept.push(e.id.clone());
+                        let saved = sha.as_deref().map(|s| format!(" What you had there when you connected is saved until then in {}.", self.layout.backup_path(s).display()));
+                        kept_notes.push(format!("the status line there differs from what Busyholm would write now, because it was edited, an older copy came back or Busyholm's folder moved, so it was left in place. Your own command may be inside it: put only your own command there, or remove the status line if nothing in it is yours, then disconnect again.{}", saved.unwrap_or_default()));
+                        continue;
+                    }
                     status_sel = true;
                     let c = ops::remove_statusline(&text, &doc, tag, replaced.as_deref(), owned.map(|o| o.sha256.as_str()));
                     all.removed += c.removed;
@@ -962,7 +1126,7 @@ impl Installer {
             return Ok(Outcome::Skipped(format!("{}: {}", path.display(), kept_notes.join("; "))));
         }
         if all.removed == 0 {
-            return Ok(Outcome::Dropped(Some(format!("nothing of ours was found in {}; it was not touched", path.display()))));
+            return Ok(Outcome::Dropped(format!("nothing of ours was found in {}; it was not touched", path.display()), Some(old)));
         }
         let mut edits = all.edits.clone();
         if !all.root_remove.is_empty() {
@@ -989,7 +1153,7 @@ impl Installer {
         }
 
         // check: only the selected parts changed, and everything else is as the file has it now
-        verify_removal(path, &text, &new_text, tag, hooks_sel, status_sel)?;
+        verify_removal(path, &text, &new_text, tag, hooks_sel, status_sel, &take)?;
 
         let new_bytes = new_text.into_bytes();
         let allowed: Vec<(usize, usize)> = {
@@ -1006,11 +1170,10 @@ impl Installer {
         };
         let diff = diff::unified(&path_string(path), &text, &String::from_utf8_lossy(&new_bytes), &edits);
         let mode = fsio::mode_of(path).unwrap_or(0o644);
-        let note = match (note, kept_notes.is_empty()) {
-            (n, true) => n,
-            (Some(n), false) => Some(format!("{n}; {}", kept_notes.join("; "))),
-            (None, false) => Some(kept_notes.join("; ")),
-        };
+        // Disconnect all and Delete everything only show the plan notes.
+        for reason in kept_notes {
+            notes.push(format!("{}: {reason}", path.display()));
+        }
         Ok(Outcome::Plan(FilePlan { path: path.to_path_buf(), target: earliest.target, diff, allowed, edits, new: Some(new_bytes), note, old: Some(old), mode, backups: vec![], manifest_after: self.empty_manifest() }, kept))
     }
 
@@ -1018,13 +1181,34 @@ impl Installer {
 
     /// Write a plan. Every file is re-read first and must still be exactly what the plan saw.
     pub fn apply(&self, plan: &Plan) -> Result<InstallManifest, InstallError> {
+        self.prepare(plan)?;
+        self.write_files(plan)
+    }
+
+    fn prepare(&self, plan: &Plan) -> Result<(), InstallError> {
+        self.check_installer_paths()?;
         if self.load_manifest()? != plan.manifest_before {
             return Err(InstallError::ChangedSincePreview { path: self.layout.manifest_path() });
         }
+        let edits = plan.files.iter().map(|f| (&f.path, &f.old));
+        for (path, old) in edits.chain(plan.recheck.iter().map(|(path, old)| (path, old))) {
+            if fsio::read_regular(path)? != *old {
+                return Err(InstallError::ChangedSincePreview { path: path.clone() });
+            }
+        }
         for f in &plan.files {
-            let now = fsio::read_regular(&f.path)?;
-            if now != f.old {
-                return Err(InstallError::ChangedSincePreview { path: f.path.clone() });
+            if f.old.is_some() && f.target != InstallTarget::ShimBinary {
+                let permissions = std::fs::metadata(&f.path).map_err(|e| io_err(&f.path, e))?.permissions();
+                if permissions.readonly() {
+                    return Err(io_err(&f.path, std::io::Error::new(std::io::ErrorKind::PermissionDenied, "file is read-only")));
+                }
+                #[cfg(unix)]
+                if f.new.is_some() && f.target != InstallTarget::OpencodePlugin {
+                    use std::os::unix::fs::PermissionsExt;
+                    if permissions.mode() & 0o7777 != f.mode {
+                        return Err(InstallError::ChangedSincePreview { path: f.path.clone() });
+                    }
+                }
             }
         }
         for f in &plan.files {
@@ -1039,6 +1223,10 @@ impl Installer {
                 }
             }
         }
+        Ok(())
+    }
+
+    fn write_files(&self, plan: &Plan) -> Result<InstallManifest, InstallError> {
         let mut recorded = &plan.manifest_before;
         for f in &plan.files {
             if let (Some(_), Some(dir)) = (&f.new, f.path.parent()) {
@@ -1054,9 +1242,17 @@ impl Installer {
                 // never an edit without a record
                 self.save_manifest(&f.manifest_after)?;
             }
+            // Another program can save during backups, earlier files or the temporary write.
+            // Recheck right before every try to rename or remove. There is no shared lock with the agent.
+            let recheck = || {
+                if fsio::read_regular(&f.path)? != f.old {
+                    return Err(InstallError::ChangedDuringApply { path: f.path.clone() });
+                }
+                Ok(())
+            };
             match &f.new {
                 Some(bytes) => {
-                    if let Err(e) = fsio::write_atomic(&f.path, bytes, f.mode) {
+                    if let Err(e) = fsio::write_atomic_checked(&f.path, bytes, f.mode, recheck) {
                         if plan.install && self.load_manifest().is_ok_and(|m| m == f.manifest_after) {
                             // the file is as it was, so what was just recorded for it is not there
                             let _ = self.save_manifest(recorded);
@@ -1065,7 +1261,7 @@ impl Installer {
                     }
                 }
                 None => {
-                    fsio::remove_file(&f.path)?;
+                    fsio::remove_file_checked(&f.path, recheck)?;
                     if f.target == InstallTarget::ShimBinary {
                         if let Some(dir) = f.path.parent() {
                             let _ = std::fs::remove_dir(dir);
@@ -1126,6 +1322,16 @@ impl Installer {
     /// Check that `self.layout.data_dir`, if present, is a real directory and that none of its known
     /// subdirectories (`bin`, `backups`, `backups/install`, `logs`) or `install-manifest.json` is a symlink.
     pub fn check_data_dir(&self) -> Result<bool, InstallError> {
+        let exists = self.check_installer_paths()?;
+        let logs = self.layout.data_dir.join("logs");
+        if exists && is_symlink_entry(&logs) {
+            return Err(InstallError::Symlink { path: logs });
+        }
+        Ok(exists)
+    }
+
+    // Only Delete everything touches logs. A linked log directory must not block hook changes.
+    fn check_installer_paths(&self) -> Result<bool, InstallError> {
         match std::fs::symlink_metadata(&self.layout.data_dir) {
             Ok(meta) => {
                 if meta.file_type().is_symlink() {
@@ -1139,7 +1345,6 @@ impl Installer {
                     self.layout.data_dir.join("bin"),
                     self.layout.data_dir.join("backups"),
                     self.layout.backups_dir(),
-                    self.layout.data_dir.join("logs"),
                 ] {
                     if is_symlink_entry(&p) {
                         return Err(InstallError::Symlink { path: p });
@@ -1187,7 +1392,9 @@ impl Installer {
                 return Err(InstallError::Symlink { path: backups_dir });
             }
             Ok(meta) if meta.file_type().is_dir() => {
-                clean_known_subdir(&backups_dir.join("install"), is_known_install_backup_file, &[], &mut foreign)?;
+                clean_known_subdir(&backups_dir.join("install"), |name| {
+                    is_known_install_backup_file(name) || is_install_backup_temp(name)
+                }, &[], &mut foreign)?;
                 clean_known_subdir(&backups_dir, is_known_rolling_backup_file, &["install"], &mut foreign)?;
             }
             Ok(_) => {}
@@ -1234,6 +1441,7 @@ impl Installer {
     /// Refresh the installed `busyholm-hook` binary in the app's data folder when at least one
     /// component is connected and the bundled binary differs from the installed copy (P2-8).
     pub fn refresh_shim(&self, sources: &Sources) -> Result<bool, InstallError> {
+        self.check_installer_paths()?;
         let mut m = self.load_manifest()?;
         if !m.entries.iter().any(|e| e.target != InstallTarget::ShimBinary) {
             return Ok(false);
@@ -1245,7 +1453,7 @@ impl Installer {
         let target = self.layout.shim_path();
         let old = fsio::read_regular(&target)?;
         let known = m.entries.iter().any(|e| e.target == InstallTarget::ShimBinary);
-        if old.as_deref() == Some(bytes.as_slice()) && known {
+        if known && old.as_deref() == Some(bytes.as_slice()) && shim_is_executable(&target) {
             return Ok(false);
         }
         let first = m.entries.iter().find(|e| e.target == InstallTarget::ShimBinary).cloned();
@@ -1278,7 +1486,7 @@ enum Outcome {
     /// Nothing is written; the entries stay in the manifest (the file could not be handled safely).
     Skipped(String),
     /// Nothing to write; the entries are dropped from the manifest.
-    Dropped(Option<String>),
+    Dropped(String, Option<Vec<u8>>),
     /// A file plan, plus the ids of selected entries that stay in the manifest.
     Plan(FilePlan, Vec<String>),
 }
@@ -1339,14 +1547,6 @@ impl Input {
             Style { nl: self.nl, unit: "  ".into(), compact: false }
         } else {
             span::detect_style(&self.text, Some(&self.doc.root))
-        }
-    }
-
-    /// The original document as a value (a missing or blank file is `{}`).
-    fn value(&self) -> Option<Value> {
-        match &self.real {
-            Some(t) => parse_value(t),
-            None => Some(serde_json::json!({})),
         }
     }
 
@@ -1457,7 +1657,7 @@ impl Input {
 
 /// After a removal: other top-level keys unchanged, none of our entries left, and every event array equals
 /// the old one minus our handlers.
-fn verify_removal(path: &Path, old_text: &str, new_text: &str, tag: &str, hooks_sel: bool, status_sel: bool) -> Result<(), InstallError> {
+fn verify_removal(path: &Path, old_text: &str, new_text: &str, tag: &str, hooks_sel: bool, status_sel: bool, take: &dyn Fn(&Value) -> bool) -> Result<(), InstallError> {
     let fail = |d: &str| InstallError::Verify { path: path.to_path_buf(), detail: d.to_string() };
     let (Some(old), Some(new)) = (parse_value(old_text), parse_value(new_text)) else { return Err(fail("a document could not be read back")) };
     if !matches!(span::parse(new_text), Ok(Parsed::Doc(_)) | Ok(Parsed::Empty { .. })) {
@@ -1498,7 +1698,7 @@ fn verify_removal(path: &Path, old_text: &str, new_text: &str, tag: &str, hooks_
             for g in groups {
                 match g.get("hooks").and_then(Value::as_array) {
                     Some(hs) => {
-                        let kept: Vec<Value> = hs.iter().filter(|h| !ops::value_is_ours(h, tag)).cloned().collect();
+                        let kept: Vec<Value> = hs.iter().filter(|h| !(ops::value_is_ours(h, tag) && take(h))).cloned().collect();
                         if kept.len() == hs.len() {
                             expected.push(g.clone());
                         } else if !kept.is_empty() {
@@ -1517,6 +1717,11 @@ fn verify_removal(path: &Path, old_text: &str, new_text: &str, tag: &str, hooks_
         }
     }
     Ok(())
+}
+
+// A restored helper may have the right bytes but no longer run for its owner.
+fn shim_is_executable(path: &Path) -> bool {
+    fsio::mode_of(path).is_none_or(|mode| mode & 0o100 != 0)
 }
 
 fn is_real_dir(path: &Path) -> bool {
@@ -1586,6 +1791,14 @@ fn is_known_install_backup_file(name: &str) -> bool {
         .is_some_and(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+// Only Delete everything removes these. Normal backup pruning must leave live writes alone.
+fn is_install_backup_temp(name: &str) -> bool {
+    let Some((target, suffix)) = name.strip_prefix('.')
+        .and_then(|s| s.strip_suffix(".tmp"))
+        .and_then(|s| s.rsplit_once(".busyholm-")) else { return false };
+    is_known_install_backup_file(target) && suffix.len() == 12 && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn is_dated_json(name: &str, prefix: &str) -> bool {
     let Some(rest) = name.strip_prefix(prefix).and_then(|s| s.strip_suffix(".json")) else {
         return false;
@@ -1641,4 +1854,75 @@ fn clean_known_subdir(
     }
     let _ = std::fs::remove_dir(dir);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn every_try_checks_the_file_first() {
+        use std::cell::Cell;
+        let path = Path::new("x");
+        let busy = |code| std::io::Error::from_raw_os_error(code);
+        // The check itself may meet the lock; and a change that shows up between two tries ends them.
+        let (checks, tries) = (Cell::new(0), Cell::new(0));
+        let check = || {
+            checks.set(checks.get() + 1);
+            match checks.get() {
+                1 => Err(io_err(path, busy(32))),
+                2 | 3 => Ok(()),
+                _ => Err(InstallError::ChangedDuringApply { path: path.into() }),
+            }
+        };
+        let refused = fsio::patient(path, check, || {
+            tries.set(tries.get() + 1);
+            Err(busy(5))
+        });
+        assert!(matches!(refused, Err(InstallError::ChangedDuringApply { .. })), "{refused:?}");
+        assert_eq!((checks.get(), tries.get()), (4, 2));
+    }
+
+    #[test]
+    fn an_agent_save_after_backup_survives_the_install() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = Layout::from_env_with(tmp.path(), tmp.path().join("data"), &|_| None);
+        std::fs::create_dir(&layout.claude_dir).unwrap();
+        let settings = layout.claude_settings();
+        std::fs::write(&settings, b"{}").unwrap();
+        let sources = Sources { shim_binary: tmp.path().join("helper"), opencode_plugin: String::new() };
+        std::fs::write(&sources.shim_binary, b"helper").unwrap();
+        let inst = Installer::new(layout);
+        let plan = inst.plan_install(&[Component::ClaudeHooks], &sources).unwrap();
+
+        // Run the two phases of apply in order, with an agent save between them.
+        inst.prepare(&plan).unwrap();
+        let saved = r#"{"model":"large"}"#;
+        std::fs::write(&settings, saved).unwrap();
+        let result = inst.write_files(&plan);
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), saved);
+        assert!(matches!(result, Err(InstallError::ChangedDuringApply { path }) if path == settings));
+        assert_eq!(std::fs::read_dir(&inst.layout.claude_dir).unwrap().count(), 1);
+        assert!(!inst.load_manifest().unwrap().entries.iter().any(|e| e.target == InstallTarget::ClaudeHooks));
+    }
+
+    #[test]
+    fn disconnect_does_not_delete_a_file_the_agent_just_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = Layout::from_env_with(tmp.path(), tmp.path().join("data"), &|_| None);
+        std::fs::create_dir(&layout.codex_dir).unwrap();
+        let hooks = layout.codex_hooks();
+        let sources = Sources { shim_binary: tmp.path().join("helper"), opencode_plugin: String::new() };
+        std::fs::write(&sources.shim_binary, b"helper").unwrap();
+        let inst = Installer::new(layout);
+        let install = inst.plan_install(&[Component::CodexHooks], &sources).unwrap();
+        let connected = inst.apply(&install).unwrap();
+        let plan = inst.plan_disconnect(&[]).unwrap();
+        inst.prepare(&plan).unwrap();
+        std::fs::write(&hooks, b"{}").unwrap();
+        assert!(matches!(inst.write_files(&plan), Err(InstallError::ChangedDuringApply { path }) if path == hooks));
+        assert_eq!(std::fs::read(hooks).unwrap(), b"{}");
+        assert_eq!(inst.load_manifest().unwrap(), connected);
+    }
 }

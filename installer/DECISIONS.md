@@ -15,9 +15,11 @@ Written 2026-10-12. Contract-level points are in `contracts/CHANGES.md` under "F
 - Trusted files (runtime file and the saved previous status line): opened first with `O_NOFOLLOW | O_NONBLOCK` and judged by `fstat` on the handle (regular file, owned by the current user, no group/other bits, size capped), so a swap or a FIFO cannot redirect or block it. Runtime file: under 64 KiB, `v == 1`,
   port 1024..65535, credentials `[A-Za-z0-9_-]{8,256}`; anything else means "receiver absent" (silent exit 0).
 - Ids (`session_id` etc.) pass a fixed character set (`[A-Za-z0-9._:+/=@-]`), never prose. Non-UTF-8 arguments are read lossily; a panic anywhere still exits 0 in hook mode.
+- On macOS hook mode adds two headers about where it runs, never about content: the id of its parent process and the
+  bundle identifier it inherited (`__CFBundleIdentifier`, letters, digits, dots and hyphens only). See `app/README.md`, "From an alert to the agent".
 - Status line mode: forwards only complete `rate_limits` windows (a missing window is never 0%), runs the prior command with
   the same stdin bytes through `sh -c`, copies its stdout through unchanged and returns its exit code. A prior command killed by a signal gives 128 + signal. The POST runs on a side
-  thread; after the prior command ends the wrapper waits at most 250 ms for it, so a hung receiver cannot slow a redraw. `cmd /C` on Windows is untested.
+  thread; after the prior command ends the wrapper waits at most 250 ms for it, so a hung receiver cannot slow a redraw. On Windows the prior command runs in the shell Claude Code uses there: Git's `bash`, or `powershell.exe` with `--shell powershell`.
 
 ## Installer (`installer/`)
 - JSON span editor: strict `serde_json` validation first (comments, trailing commas, truncation refuse), then an offset scanner;
@@ -32,7 +34,9 @@ Written 2026-10-12. Contract-level points are in `contracts/CHANGES.md` under "F
   inside text is put back, so an untouched file returns byte for byte (checked on 35 fixtures plus 500 generated documents).
   It never restores a whole file over later edits. A file created by us is deleted only if it still equals `after`.
 - Preview: `plan_*` writes nothing and returns the exact edits and a unified diff; `apply` re-reads every file and the manifest
-  and refuses if anything changed since the plan. Install plans save the manifest before each file edit, disconnect plans after,
+  and refuses if anything changed since the plan, or if an agent file to be edited or deleted is read-only. Each file is read
+  once more right before it is replaced or deleted; if it changed, that file is left alone, and files written earlier in the same
+  plan stay written. Install plans save the manifest before each file edit, disconnect plans after,
   so a crash can leave a record without an edit but never an edit without a record.
 - Status line wrap is a separate consent (`claude-statusline`). Only a `type: "command"` status line is wrapped; its other keys
   (`padding`, `refreshInterval`) are kept. Anything else is refused rather than replaced.
@@ -47,8 +51,20 @@ Written 2026-10-12. Contract-level points are in `contracts/CHANGES.md` under "F
   is not another folder. Nothing is moved between folders.
 - When a file cannot be written during an install, the entry recorded for it is taken back, because the file did not change.
 - The shim binary is copied to `<data>/bin/busyholm-hook` (0755) and removed with the last consent.
-- Known limits: Windows quoting and `commandWindows` are not done; reinstalling after the manifest was lost would add a second
-  set under a new tag (nothing detects entries of an unknown tag); the library does not read the real environment except via
+- Windows: Codex gives a hook's line to PowerShell or to `cmd`, so ours is `cmd /c "<shim>" hook --agent codex --owner <tag>`,
+  which both read the same, also with a space, bracket or accent in the path. `cmd` allows one quoted word only, so `--runtime`
+  is left out and the shim takes the `runtime.json` above its own folder. `commandWindows` is not needed.
+- Windows, a folder name Codex cannot take: no quoting reads the same in `cmd` and PowerShell for every name, and a name like
+  `x$(...)` would run. So Connect refuses Codex, and only Codex, when the path of the shim holds `$`, a backtick, `&`, `^` or
+  a curly double quote (`“ ” „`); `@` when it also holds a space; `(`, `,`, `;` or `=` when it holds none (`cmd` drops the
+  quotes then); or two `%`, since `%NAME%` is filled in and the names that exist can change. Found by running every sign of the
+  keyboard and the typographic ones in eight places of a name, in `cmd`, PowerShell 5.1 and 7 (December 2026). All others tried work.
+- Windows, the status line: Claude Code uses Git Bash, or without it PowerShell 7, or the PowerShell of Windows. Connect looks
+  for Git the same way and writes the line for that shell, and the shim runs the user's own line in the same one. A line that
+  uses PowerShell's `$input` runs only through the shim: that word anywhere in the line would take the input away from it.
+  `shim/tests/e2e_windows.rs` runs all of this in the real shells.
+- Known limits: on Windows a status line stays written for the shell that Connect found (see `app/README.md`); reinstalling after the
+  manifest was lost would add a second set under a new tag (nothing detects entries of an unknown tag); the library does not read the real environment except via
   `Layout::from_env_with(get)`.
 - `busyholm-installer` (a small CLI) is for previews and manual checks; with no folder flags it targets the real homes, and it
   writes only with `--yes`.
@@ -71,12 +87,27 @@ Each fix has a test that failed first (`wp07_claude.rs`, `wp07_disconnect.rs`, f
 4. **Gemini lead: a status line edited by a third party** (for example `refreshInterval` changed) lost the edit on disconnect.
    Confirmed. If the value is still exactly what we wrote, the old one goes back byte for byte; if it changed, only the `command`
    goes back and their edit stays.
-5. **Gemini lead: a lost saved status line blocked every other disconnect.** Confirmed. The status line entry is now kept (and the
-   plan says so) while hooks and the rest disconnect normally. Gemini's fix (drop the wrapper without restoring) was rejected: it
+5. **Gemini lead: a lost saved status line blocked every other disconnect.** Confirmed. The status line entry is now kept (also when
+   the saved copy is damaged, and the plan says so) while hooks and the rest disconnect normally. Gemini's fix (drop the wrapper without restoring) was rejected: it
    would delete the user's own command.
 
+6. **A status line that is not the recorded one.** An old `settings.json` that comes back from a backup or a sync can hold our
+   wrapper around a line of the user that the record knows nothing about, and a user can type behind our line. Disconnect took
+   all of it out, or put another line in its place (0.1.0 to 0.1.6). It now takes out only a line whose command is what it
+   writes for this record in this data folder, or whose value has the hash that was recorded when it wrapped the user's line (so
+   a moved data folder is no obstacle there). Any other stays, with its entry, and the plan says so and names the saved copy of
+   what the user had, if there is one; once it no longer carries our tag, disconnect finishes. A line that wrapped nothing also
+   stays after a move, because its record can have been made from what was in the file. The text we write has been the same since 0.1.0. If it
+   ever changes, a line without a replaced one still needs the older text: its record can have been made from what was in the
+   file.
+7. **Words of the user in a hook of ours.** The same rule: a hook goes when its `command` and `args` are what we write, or when it
+   has the hash in its record. One with anything else in them stays, with its entry; the others go. Before (0.1.0 to 0.1.6) it was
+   removed, which "Delete everything" did not say. Other fields, such as a changed `timeout`, only describe our own call: such a
+   hook still goes, and the preview says so. Connect still replaces a changed hook, as its preview says.
+
 Gemini leads rejected: Windows `cmd.exe` quoting (already a documented limitation, not testable here); the `apply` window between the
-pre-write check and the rename (milliseconds, and agents write by rename too; no cross-tool lock exists to take); `write_atomic` without
+last check and the rename (very short since the file is read again right before the rename, and agents write by rename too; no
+cross-tool lock exists to take); `write_atomic` without
 `O_EXCL` (the temp name carries 48 random bits, so it cannot be pre-planted; the file is now created with `O_EXCL` and its final mode anyway, as a defensive change without a failing test); manifest saved before the file write (deliberate: a record without an edit is harmless, an edit without a record is
 not); a matcher group with extra keys removed when our handler was its only one (only happens if someone put our tagged handler into
 their own group); diff context off by one at newline boundaries (cosmetic, the written bytes are exact).

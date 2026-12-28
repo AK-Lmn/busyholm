@@ -103,18 +103,23 @@ impl RolloutWatch {
 
     pub fn rebuild(&mut self, adapter: &mut CodexAdapter, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
         self.directory(self.root.clone(), true);
-        let mut events = self.poll(adapter, ctx)?;
+        let mut events = self.poll_batch(adapter, ctx)?;
         // Each poll is bounded, so startup history may need several. Drain it here so it is
         // never replayed as live work by later polls.
         for _ in 1..REBUILD_PASSES {
             if self.ready.is_empty() && self.scans.is_empty() { break; }
-            events.extend(self.poll(adapter, ctx)?);
+            events.extend(self.poll_batch(adapter, ctx)?);
         }
-        self.started = true;
         Ok(events)
     }
 
     pub fn poll(&mut self, adapter: &mut CodexAdapter, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
+        // A watcher attached after startup never ran rebuild. Its first poll is already live.
+        self.started = true;
+        self.poll_batch(adapter, ctx)
+    }
+
+    fn poll_batch(&mut self, adapter: &mut CodexAdapter, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
         let rescan = self.dropped.swap(false, Ordering::Relaxed) || self.last_scan.elapsed() >= BACKSTOP;
         if rescan {
             // Recent only: files too old for the startup scan must not be tailed from byte 0 here.
@@ -139,7 +144,8 @@ impl RolloutWatch {
                     // A file notice can beat all its date-directory notices.
                     self.add_file(path, false);
                 } else if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
-                    self.directory(path, false);
+                    // Windows reports the folder of every changed file too: that says nothing about its old files.
+                    self.directory(path, cfg!(windows));
                 }
             }
         }
@@ -149,7 +155,7 @@ impl RolloutWatch {
             let Some(path) = self.ready.pop_front() else { break; };
             self.queued.remove(&path);
             let Some(tailer) = self.tails.get_mut(&path) else { continue; };
-            let result = tailer.poll(adapter, ctx);
+            let result = tailer.poll_with_context(adapter, ctx, self.started);
             let more = tailer.needs_more;
             match result {
                 Ok(mapped) => events.extend(mapped),

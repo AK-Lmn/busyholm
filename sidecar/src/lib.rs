@@ -5,12 +5,14 @@
 //! body with `X-Busyholm-Agent`; the router sends it to that adapter's `map_hook`. The same router is
 //! rebuilt from at start and polled by the service loop, so registry, transcript, rollout and process
 //! signals flow into the same state machine as the hooks.
-use collector::{adapter_context, Adapter, AdapterContext, AdapterError, AdapterRouter, Clock, CollectorOutput, EventBus, HookMapper, ServiceConfig};
+use collector::{adapter_context, Adapter, AdapterContext, AdapterError, AdapterRouter, Clock, CollectorOutput, EventBus, HookMapper, OriginSink, ServiceConfig};
 use collector::contracts::{common::Tool, AgentEvent};
 use collector_claude::adapter::{ClaudeAdapter, ClaudeConfig};
 use collector_claude::fsx::Fsx;
 use collector_codex::CodexAdapter;
 use collector_wp06::{procscan::classify, ProcessSource};
+pub mod history;
+
 use std::{io, path::{Path, PathBuf}, sync::Arc, time::SystemTime};
 
 /// A process start time (ms since the epoch) the way `ps -o lstart` prints it in local time, which is what Claude
@@ -151,7 +153,17 @@ impl CodexWithProcesses {
 impl Adapter for CodexWithProcesses {
     fn tool(&self) -> Tool { Tool::Codex }
     fn set_waker(&mut self, waker: collector::Waker) { self.inner.set_waker(waker); }
-    fn map_hook(&mut self, body: &[u8], ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> { self.inner.map_hook(body, ctx) }
+    fn map_hook(&mut self, body: &[u8], ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
+        // The last wait can end and another start between polls. A process seen
+        // for the previous wait says nothing about the one about to begin, so the
+        // next poll looks again at once: the new one may be gone five seconds later.
+        if !self.inner.waiting() {
+            self.scanned_at = None;
+            self.seen = false;
+            self.missing = 0;
+        }
+        self.inner.map_hook(body, ctx)
+    }
     fn rebuild(&mut self, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> { self.inner.rebuild(ctx) }
     fn poll(&mut self, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
         let mut events = self.inner.poll(ctx)?;
@@ -217,6 +229,14 @@ pub fn run(
     data_dir: PathBuf, seed: u32, roots: &Roots, clock: Arc<dyn Clock>, bus: EventBus,
     output: impl FnMut(CollectorOutput) -> io::Result<()>,
 ) -> io::Result<()> {
+    run_with_origins(data_dir, seed, roots, clock, bus, None, output)
+}
+
+/// Like `run`; `origins` hears which app each accepted hook came from.
+pub fn run_with_origins(
+    data_dir: PathBuf, seed: u32, roots: &Roots, clock: Arc<dyn Clock>, bus: EventBus, origins: Option<OriginSink>,
+    output: impl FnMut(CollectorOutput) -> io::Result<()>,
+) -> io::Result<()> {
     let ctx = adapter_context(&data_dir, clock.clone())?;
     let router = Arc::new(build_router(ctx, roots));
     let mapper: Arc<dyn HookMapper> = router.clone();
@@ -224,5 +244,6 @@ pub fn run(
     config.seed = seed;
     config.router = Some(router);
     config.booted_at = collector::booted_at();
+    config.origins = origins;
     collector::run_service(config, bus, clock, mapper, output)
 }

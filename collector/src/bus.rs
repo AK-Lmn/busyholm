@@ -1,5 +1,5 @@
 use std::{collections::VecDeque, sync::{Arc, Condvar, Mutex}, sync::mpsc::{RecvError, RecvTimeoutError, TryRecvError}, time::{Duration,Instant}};
-use busyholm_contracts::{AgentEvent, Snapshot, Moment, Ledger, Validate, common::Tool, snapshot::HooksStatus, agent_event::EventKind};
+use busyholm_contracts::{ledger::LedgerDays, AgentEvent, Snapshot, Moment, Ledger, Validate, common::Tool, snapshot::HooksStatus, agent_event::EventKind};
 use serde::Serialize;
 
 #[derive(Debug, Clone)]
@@ -9,6 +9,8 @@ pub enum CollectorInput {
     Hooks { tool: Tool, status: HooksStatus },
     /// An adapter saw a file notice: poll the adapters now (`Waker`, review r1 M5).
     Wake,
+    /// What the history import counted (SPEC 4.5).
+    History(LedgerDays),
     Shutdown,
     /// Stop without writing the final flush ("Delete everything", review r3 P1-B).
     ShutdownWithoutFlush,
@@ -50,9 +52,28 @@ impl EventSender {
         if events.len()>64 || events.iter().any(|e| e.validate().is_err()) {return Err(SendError::InvalidEvent);}
         self.enqueue(CollectorInput::Rebuild(events))
     }
+    pub fn history(&self, days:LedgerDays)->Result<(),SendError> {self.enqueue(CollectorInput::History(days))}
     /// A handle adapters keep to ask for an early poll (review r1 M5).
     pub fn waker(&self)->Waker {Waker{shared:self.shared.clone()}}
-    pub fn hooks(&self, tool:Tool,status:HooksStatus)->Result<(),SendError> {self.enqueue(CollectorInput::Hooks{tool,status})}
+    /// Installer reports must survive a full data queue. Keep their sequence relative to
+    /// events, including a disconnect followed by a reconnect (which resets verification).
+    pub fn hooks(&self, tool:Tool,status:HooksStatus)->Result<(),SendError> {
+        let mut q=self.shared.queue.lock().unwrap();
+        if q.closed||q.stop_at.is_some() {return Err(SendError::Closed);}
+        if q.urgent.len()+q.normal.len()>=self.shared.capacity {
+            // No data can enter while full. Bound the extra reports to one per (tool, status)
+            // since the last data item, keeping the last occurrence of each.
+            let last_urgent=q.urgent.back().map(|item|item.sequence);
+            let duplicate=q.normal.iter().enumerate().rev()
+                .take_while(|(_,item)|last_urgent.is_none_or(|seq|item.sequence>seq)&&matches!(item.input,CollectorInput::Hooks{..}))
+                .find(|(_,item)|matches!(item.input,CollectorInput::Hooks{tool:t,status:s} if t==tool&&s==status))
+                .map(|(index,_)|index);
+            if let Some(index)=duplicate {q.normal.remove(index);}
+        }
+        push(&mut q,CollectorInput::Hooks{tool,status});
+        self.shared.ready.notify_one();
+        Ok(())
+    }
     /// Asks the service to stop. The stop travels outside the bounded data queue, so it is never refused with
     /// `Full` (a lost stop hung Quit, review r1 H2): everything queued before it is still delivered, then
     /// `Shutdown`; sends after it get `Closed`. Only fails with `Closed` once the service is gone.
@@ -106,8 +127,12 @@ fn push(q:&mut Queue,input:CollectorInput) {
 fn pop(q:&mut Queue)->Option<CollectorInput> {
     if let Some(front)=q.urgent.front() {
         if let CollectorInput::Event(urgent)=&front.input {
+            // A queued disconnect or reconnect decides whether the request can ring. What the other agents of that
+            // tool sent before it comes first, because the change applies to them as well.
+            let change=q.normal.iter().any(|queued|queued.sequence<front.sequence&&matches!(&queued.input,CollectorInput::Hooks{tool,..} if *tool==urgent.agent));
             let before=q.normal.iter().position(|queued|queued.sequence<front.sequence&&match &queued.input {
-                CollectorInput::Event(e)=>e.instance==urgent.instance,
+                CollectorInput::Event(e)=>e.instance==urgent.instance||change&&e.agent==urgent.agent,
+                CollectorInput::Hooks{tool,..}=>*tool==urgent.agent,
                 CollectorInput::Rebuild(_)=>true,_=>false,
             });
             if let Some(index)=before {return q.normal.remove(index).map(|q|q.input);}

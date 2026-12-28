@@ -1,10 +1,11 @@
 use std::{collections::{BTreeMap,BTreeSet},sync::Arc};
-use busyholm_contracts::{AgentEvent,Ledger,Snapshot,Moment,Validate,
+use busyholm_contracts::{ledger::{Backfill,LedgerDays},AgentEvent,Ledger,Snapshot,Moment,Validate,
     agent_event::{EventKind as E,EventSource,EventLimit,Notification},
     common::{Confidence,NeedsYouReason,Tool,Version,Privacy},
     snapshot::{AgentState as S,SnapshotAgent,ToolStatus,HooksStatus,Presence,Attention,Coverage,CoverageReason},
     moment::MomentKind as M,pending_alerts::{PendingAlerts,PendingAlert}};
 use crate::{Clock,CollectorOutput,UsageStore,ledger::{LedgerStore,Counter,Calendar,LocalCalendar},coverage::{CoverageEntry,CoverageFile,HOOK_GRACE_MS,MAX_ENTRIES,MISS_LIMIT}};
+use jiff::ToSpan;
 const FRESH:u64=5000;
 const QUIET:u64=1800000;
 // A Claude permission notification comes about 6 s after the request. Within 2 s of the turn end it can
@@ -24,6 +25,8 @@ struct Instance {
     /// The turn counts as over only because the agent was silent for 90 s: when that turn started. A long command
     /// or a long thought is silent too, so the next sign of life opens the turn again.
     silent_turn:Option<u64>,
+    /// The end of that turn was only inferred, so the real one can still come. Also when its start is unknown.
+    end_inferred:bool,
     /// A tool started although the turn had ended.
     went_on:bool,
     /// Source time (wall ms) of the newest evidence that raised or confirmed the current alert. A rebuild
@@ -40,7 +43,7 @@ impl Instance {
         if state!=S::NeedsYou {self.view.reason=None;self.view.request_id=None;self.waiting_at=None;self.restored=false;}
         if state!=S::Working {self.view.activity=None;}
         if state!=S::Limited {self.view.limited_until=None;self.limit=None;}
-        if state!=S::Idle {self.silent_turn=None;}
+        if state!=S::Idle {self.silent_turn=None;self.end_inferred=false;}
         self.went_on=false;
     }
     fn deadline(&self,child_waiting:bool)->Option<(u64,Option<S>)> {
@@ -133,7 +136,7 @@ impl Collector {
         let starting=matches!(e.kind,E::SessionStart|E::ProcessUp)&&!placeholder;
         self.instances.insert(e.instance.clone(),Instance {
             view:SnapshotAgent{id:e.instance.clone(),tool:e.agent,host:e.host,ordinal:*ordinal,parent:e.parent.clone(),root_id:e.root_id.clone(),account_id:e.account_id.clone(),session_id:e.session_id.clone(),turn_id:e.turn_id.clone(),request_id:None,state:if starting{S::Starting}else{S::Unknown},reason:None,activity:None,confidence:e.confidence,since:wall,started_at:wall,limited_until:None,project_label:None},
-            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,went_on:false,
+            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,end_inferred:false,went_on:false,
         }); self.dirty=true; Ok(())
     }
     /// Makes sure the connector exists (at most 16); false when there is no room.
@@ -289,7 +292,7 @@ impl Collector {
                 self.last_wall=start+(boundary-self.last_accounted);self.last_accounted=boundary;
             }
             if let Some((at,id,state))=due {
-                if let Some(state)=state {let i=self.instances.get_mut(&id).unwrap();let silent=if state==S::YourTurn {i.turn_started}else{i.silent_turn};i.state(state,wall.saturating_sub(now.saturating_sub(at)),at,Confidence::Inferred);i.codex_open=false;i.registry_busy=false;i.turn_started=None;i.silent_turn=silent;self.dirty=true;}
+                if let Some(state)=state {let i=self.instances.get_mut(&id).unwrap();let silent=if state==S::YourTurn {i.turn_started}else{i.silent_turn};let inferred=state==S::YourTurn||state==S::Idle&&i.end_inferred;i.state(state,wall.saturating_sub(now.saturating_sub(at)),at,Confidence::Inferred);i.codex_open=false;i.registry_busy=false;i.turn_started=None;i.silent_turn=silent;i.end_inferred=inferred;self.dirty=true;}
                 else {let i=&self.instances[&id];let (all,ended)=(i.view.parent.is_none(),i.gone_at.is_some());self.remove_tree(&id,all,ended);}
             }else{break;}
         }
@@ -453,7 +456,10 @@ impl Collector {
                     && (matches!(i.view.state,S::Working|S::Starting|S::Unknown|S::NeedsYou)) {
                     let reason=if e.kind==E::NeedsPermission{NeedsYouReason::Permission}else{NeedsYouReason::Question};
                     let same=i.view.state==S::NeedsYou&&i.view.request_id==e.request_id;
-                    if !same {i.state(S::NeedsYou,wall,mono,e.confidence);i.view.since=wall;i.state_at=mono;i.waiting_at=Some(mono);i.waiting_earned=true;if main{self.ledger.count(e.agent,wall,Counter::NeedsYou);}let mut m=notice(M::NeedsYou,wall,Some(i));m.reason=Some(reason);m.request_id=e.request_id.clone();moments.push(m);}
+                    if !same {
+                        // After a clock rollback the session must still start no later than this request.
+                        i.view.started_at=i.view.started_at.min(wall);
+                        i.state(S::NeedsYou,wall,mono,e.confidence);i.view.since=wall;i.state_at=mono;i.waiting_at=Some(mono);i.waiting_earned=true;if main{self.ledger.count(e.agent,wall,Counter::NeedsYou);}let mut m=notice(M::NeedsYou,wall,Some(i));m.reason=Some(reason);m.request_id=e.request_id.clone();moments.push(m);}
                     i.view.reason=Some(reason);i.view.request_id=e.request_id.clone();i.confirmed_at=wall;i.alert_at=wall;i.restored=false;i.view.confidence=e.confidence;
                 }
             }
@@ -465,7 +471,10 @@ impl Collector {
             E::TurnInterrupted if i.view.state==S::Limited=> {i.turn_started=None;i.codex_open=false;}
             E::TurnEnd|E::TurnInterrupted=> {
                 // A turn whose 90 s of silence was inferred as finished may still end for real later (a long tool).
-                let late_end=i.view.state==S::YourTurn&&i.view.confidence==Confidence::Inferred&&e.kind==E::TurnEnd&&i.codex_open==false;
+                // After another ten minutes the inferred state fades to Idle. Both remember that the end was
+                // inferred, until it comes, so a second copy of it counts nothing.
+                let late_end=matches!(i.view.state,S::YourTurn|S::Idle)&&i.end_inferred
+                    &&i.view.confidence==Confidence::Inferred&&e.kind==E::TurnEnd&&!i.codex_open;
                 if late_end&&(e.turn_id.is_none()||i.view.turn_id.is_none()||e.turn_id==i.view.turn_id) {i.view.state=S::Working;i.turn_started=i.turn_started.or(i.silent_turn);}
                 if matches!(i.view.state,S::Working|S::NeedsYou|S::Starting)||(i.view.state==S::Unknown&&i.turn_started.is_some()) {
                     // The request this turn was waiting on is over with it; a late copy must not raise it again.
@@ -544,6 +553,26 @@ impl Collector {
         self.dirty=true;Ok(self.emit(Vec::new()))
     }
     pub fn ledger(&self)->&Ledger {&self.ledger.value}
+    /// Takes the counts of the history import, once: days before the first one counted here, and never today. They arrive
+    /// today, or after the last counted day when the clock is behind it, so nothing that stands already is worked out
+    /// again. False when nothing was taken.
+    pub fn import_history(&mut self,mut days:LedgerDays)->bool {
+        let today=self.ledger.day(self.clock.now_ms());let ledger=&mut self.ledger.value;
+        let first=ledger.days.keys().next().filter(|d|**d<today).unwrap_or(&today).clone();
+        days.retain(|day,_|*day<first);
+        // Noon in UTC says the local day in every time zone; the hour itself is nobody's business.
+        // A clock can be behind a day that is already counted. Do not write the import into that past:
+        // future counts would then have grown up without materials that suddenly appear behind them.
+        let last_counted=ledger.days.keys().next_back().cloned().unwrap_or_else(||ledger.founded_day.clone());
+        let last_known=last_counted.max(ledger.founded_day.clone());
+        let after=last_known.parse::<jiff::civil::Date>().ok().and_then(|d|d.checked_add(1.day()).ok()).map(|d|d.to_string());
+        let import_day=if today<last_known {after} else {Some(today)};
+        let noon=import_day.and_then(|day|day.parse::<jiff::civil::Date>().ok().and_then(|d|d.at(12,0,0,0).to_zoned_datetime(jiff::tz::TimeZone::UTC).ok()).map(|z|z.timestamp().as_millisecond() as u64));
+        let (Some(imported_at),None,false)=(noon,&ledger.backfill,days.is_empty()) else {return false;};
+        let before=ledger.clone();ledger.backfill=Some(Backfill{imported_at,days});
+        if ledger.validate().is_err() {*ledger=before;return false;}
+        true
+    }
     pub fn load_ledger(&mut self,ledger:Ledger)->Result<(),CoreError> {ledger.validate().map_err(|_|CoreError::InvalidEvent)?;self.ledger.value=ledger;Ok(())}
     pub fn quick_answers(&self)->u32 {self.quick}
     pub fn diagnostics(&self)->serde_json::Value {serde_json::json!({"invalid_events":self.invalid,"rejected_events":self.rejected})}
@@ -597,14 +626,18 @@ impl Collector {
         self.refresh_coverage();self.dirty=true;Ok(())
     }
     pub fn pending_alerts(&self)->PendingAlerts {
-        PendingAlerts{schema_version:Version,privacy:Privacy::default(),saved_at:self.clock.now_ms(),alerts:self.instances.values().filter(|i|i.view.state==S::NeedsYou).map(|i|PendingAlert{agent:i.view.id.clone(),tool:i.view.tool,host:i.view.host,root_id:i.view.root_id.clone(),account_id:i.view.account_id.clone(),session_id:i.view.session_id.clone(),request_id:i.view.request_id.clone(),reason:i.view.reason.unwrap(),since:i.view.since,last_confirmed_at:i.confirmed_at}).collect()}
+        // After the clock was set back, a confirmation can be later than now. It keeps its own time, so that nothing
+        // older can close the alert after a restart, and the file stays in order.
+        let waiting=||self.instances.values().filter(|i|i.view.state==S::NeedsYou);
+        let saved_at=waiting().map(|i|i.confirmed_at).fold(self.clock.now_ms(),u64::max);
+        PendingAlerts{schema_version:Version,privacy:Privacy::default(),saved_at,alerts:waiting().map(|i|PendingAlert{agent:i.view.id.clone(),tool:i.view.tool,host:i.view.host,root_id:i.view.root_id.clone(),account_id:i.view.account_id.clone(),session_id:i.view.session_id.clone(),request_id:i.view.request_id.clone(),reason:i.view.reason.unwrap(),since:i.view.since.min(i.confirmed_at),last_confirmed_at:i.confirmed_at}).collect()}
     }
     pub fn restore_pending(&mut self,pending:PendingAlerts)->Result<(),CoreError> {
         pending.validate().map_err(|_|CoreError::InvalidEvent)?;let wall=self.clock.now_ms();let mono=self.clock.monotonic_ms();
         for a in pending.alerts {
-            if a.last_confirmed_at<a.since||a.last_confirmed_at>pending.saved_at{return Err(CoreError::InvalidEvent);}
-            // The wall clock may have been set back since the file was written (NTP, DST fixes): keep the alert.
-            let mut a=a;if a.since>wall {a.since=wall;a.last_confirmed_at=a.last_confirmed_at.min(wall);}
+            // The wall clock may have been set back before or after the file was written (NTP, DST fixes): keep the alert,
+            // and the time of its confirmation, which decides what is older than the alert.
+            let mut a=a;a.since=a.since.min(a.last_confirmed_at).min(wall);
             let e=AgentEvent{v:Version,agent:a.tool,instance:a.agent.clone(),parent:None,root_id:a.root_id,account_id:a.account_id,session_id:a.session_id,turn_id:None,request_id:a.request_id,host:a.host,kind:E::NeedsPermission,source:EventSource::Hook,confidence:Confidence::Inferred,t:wall,et:None,detail:None,usage:None,limit:None,tokens_delta:None};
             self.ensure(&e,wall,mono,false)?;let i=self.instances.get_mut(&a.agent).unwrap();i.view.started_at=a.since;i.state(S::NeedsYou,a.since,mono,Confidence::Inferred);i.view.reason=Some(a.reason);i.view.request_id=e.request_id;i.restored=true;i.confirmed_at=a.last_confirmed_at;i.alert_at=a.last_confirmed_at;i.waiting_earned=false;
         }

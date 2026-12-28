@@ -69,6 +69,9 @@ The watcher ignores symlinks and descends only through the date layout.
 Startup reconstruction reads the bounded header and last 64 KiB of recent
 rollouts. Send these observations through `EventSender::rebuild`, not live
 ingestion, so no historical ledger counts are earned.
+A rollout first seen after startup, also when the sessions folder itself appears later, is
+live work: records older than ten minutes are dropped. It is read whole when its session began
+within ten minutes, otherwise only its header and last 64 KiB.
 
 The process matcher consumes name, executable path, pid and process start time
 from the shared scanner. It reads no argv and opens no process files. Helpers
@@ -102,5 +105,3 @@ fixture result, not an end-to-end hook or renderer latency certification.
   and `codex.exe` already match.
 - Epoch-second timestamps: Codex rollouts use RFC 3339 text. An unreadable time falls back
   to the local clock, so nothing is lost.
-- A rollout older than ten minutes that is appended to later is tailed from byte 0 by its
-  file notice (the notice path is not "recent"). Not part of the review leads; worth a decision.

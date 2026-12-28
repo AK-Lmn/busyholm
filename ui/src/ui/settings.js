@@ -12,6 +12,7 @@
 import * as core from "./core.js";
 import { h, fill, announce, applyAppearance } from "./dom.js";
 import { icon } from "./icons.js";
+import * as M from "./model.js";
 import { TOOL_NAME, SPECIES, SPECIES_NAME, DEFAULT_SPECIES } from "./model.js";
 
 const $ = (id) => document.getElementById(id);
@@ -106,7 +107,7 @@ function commit(row, mutate) {
     mutate(next);
     let r;
     try {
-      r = await core.setSettings(next);
+      r = await core.setSettings(next, saved);
     } catch (e) {
       r = { ok: false, error: "Busyholm could not save this setting." };
     }
@@ -148,7 +149,10 @@ function switchRow(path, title, desc, opts = {}) {
   const row = rowShell(id, title, desc, input);
   const read = opts.read || ((s) => !!getPath(s, path));
   const write = opts.write || ((d, v) => setPath(d, path, v));
-  input.addEventListener("change", () => commit(row, (d) => write(d, input.checked)));
+  input.addEventListener("change", () => {
+    const next = input.checked;
+    commit(row, (d) => write(d, next));
+  });
   sync(() => {
     input.checked = read(saved);
     if (opts.after) opts.after(input.checked);
@@ -164,7 +168,10 @@ function selectRow(path, title, desc, options, { read, write }) {
     options.map((o) => h("option", { value: o.value, text: o.label })),
   );
   const row = rowShell(id, title, desc, h("span.select-wrap", null, select));
-  select.addEventListener("change", () => commit(row, (d) => write(d, select.value)));
+  select.addEventListener("change", () => {
+    const next = select.value;
+    commit(row, (d) => write(d, next));
+  });
   sync(() => {
     for (const o of select.querySelectorAll("option[data-extra]")) o.remove();
     const v = String(read(saved));
@@ -186,7 +193,10 @@ function rangeRow(path, title, desc, { min, max, step, format, round }) {
   };
   const row = rowShell(id, title, desc, input, value);
   input.addEventListener("input", paint);
-  input.addEventListener("change", () => commit(row, (d) => setPath(d, path, round(Number(input.value)))));
+  input.addEventListener("change", () => {
+    const next = round(Number(input.value));
+    commit(row, (d) => setPath(d, path, next));
+  });
   sync(() => {
     input.value = String(getPath(saved, path));
     paint();
@@ -510,7 +520,7 @@ async function startPartFlow(part, row, button) {
   const preview = r.preview;
   const noop = !!preview.noop && !(preview.files || []).length;
   const body = [
-    h("p.dialog-text", { text: noop ? "Nothing needs to change." : "These are the exact changes. Nothing is written until you choose " + verb + "." }),
+    h("p.dialog-text", { text: noop ? (disconnecting ? "Nothing will be removed." : "Nothing needs to change.") : "These are the exact changes. Nothing is written until you choose " + verb + "." }),
     previewFiles(preview),
     (preview.notes || []).map((t) => h("p.file-note", { text: t })),
   ];
@@ -550,17 +560,18 @@ async function startDisconnectAll() {
   }
   const preview = r.preview;
   const files = preview.files || [];
+  const notes = preview.notes || [];
   const noop = !!preview.noop && !files.length;
   const body = noop
-    ? [h("p.dialog-text", { text: "Nothing is connected, so nothing needs to change." })]
+    ? [h("p.dialog-text", { text: "There are no changes to apply." })]
     : [
         h("p.dialog-text", { text: "Busyholm removes only the entries it added. Everything else in these files stays exactly as it is, and a file Busyholm created is removed again." }),
         h("ul.file-list", null, files.map((f) => h("li", null, h("code.path", { text: f.path })))),
-        h("p.dialog-text", { text: "Your island and its progress stay. The bell and flag stop until you connect again." }),
+        h("p.dialog-text", { text: "Your island and its progress stay." + (notes.length ? "" : " The bell and flag stop until you connect again.") }),
       ];
   openDialog({
     title: "Disconnect all hooks?",
-    body: [...body, ...(preview.notes || []).map((t) => h("p.file-note", { text: t }))],
+    body: [...body, ...notes.map((t) => h("p.file-note", { text: t }))],
     okLabel: "Disconnect all",
     okClass: "btn danger solid",
     noop,
@@ -570,7 +581,8 @@ async function startDisconnectAll() {
       if (!res || !res.ok) return { ok: false, error: (res && res.error) || "Busyholm could not make these changes." };
       if (res.status && Array.isArray(res.status.parts)) setConnect(res.status);
       else await refreshConnect();
-      announce("All hooks disconnected.");
+      const remaining = connect.parts.filter((p) => p.connected).map((p) => PARTS[p.part]?.title || p.part);
+      announce(remaining.length ? remaining.join(", ") + " still connected." : "All hooks disconnected.");
       return { ok: true };
     },
   });
@@ -614,7 +626,7 @@ function buildAgents() {
   again.addEventListener("click", () => location.assign("onboarding.html?again=1"));
 
   return [
-    h("p.intro", { text: "Hooks let a resident ring the bell and raise a flag when your agent needs you. Busyholm reads your agents' activity logs and transcripts to count events and never keeps, shows or sends their text; from hooks, only event types, ids, timings and counts ever leave the agent process over loopback." }),
+    h("p.intro", { text: "Hooks let a resident ring the bell and raise a flag when your agent needs you. Busyholm reads your agents' activity logs and transcripts to count events and never keeps, shows or sends their text; from hooks, only event types, ids, timings, counts and which app the agent runs in ever leave the agent process over loopback." }),
     caption("Connections", "cap-connections"),
     hookList,
     h("p.note.warn", { id: "shim-note", hidden: true }, icon("warning"), h("span", { text: "The hook helper is missing from this build." })),
@@ -759,6 +771,32 @@ function buildAmbient() {
   ];
 }
 
+const HISTORY =
+  "Reads the Claude Code and Codex logs of the 30 days before your island started, on this computer, and keeps only counts: finished turns, sessions and working time. No text, names or projects. The island gets a Founders' Stone and some materials, once.";
+let past = { state: "off" };
+let pastCounts = null;
+
+function renderHistory() {
+  const input = $(idFor("privacy.history_backfill"));
+  const files = past.total ? " " + past.done.toLocaleString("en-US") + " of " + past.total.toLocaleString("en-US") + " logs so far." : "";
+  const unread = past.unread ? " " + past.unread.toLocaleString("en-US") + (past.unread === 1 ? " log" : " logs") + " could not be read." : "";
+  const done = pastCounts || past.state === "done";
+  // What was counted stays: nothing on the island is ever taken away.
+  if (done) input.checked = true;
+  input.disabled = !!done;
+  $(input.id + "-d").textContent = done
+    ? "Done. " + (pastCounts ? M.historyText(pastCounts) + " are on the Founders' Stone." : "") + unread
+    : past.state === "reading"
+      ? "Reading in the background." + files + " Switch it off to stop; then nothing is kept."
+      : past.state === "nothing"
+        ? past.unread
+          ? "No finished turn was found in the logs that could be read, so nothing was added." + unread + " Switch it on to try again."
+          : "There was no finished turn in the logs of those 30 days, so nothing was added."
+        : past.state === "failed"
+          ? "The import did not finish, so nothing was added. Switch it on to try again."
+          : HISTORY;
+}
+
 function buildPrivacy() {
   const errEl = h("div.actions-error", { id: "delete-everything-error" });
   const delBtn = h("button.btn.danger", { type: "button", id: "delete-everything" }, icon("warning"), h("span", { text: "Delete everything" }));
@@ -784,10 +822,11 @@ function buildPrivacy() {
       },
     });
   });
+  const history = switchRow("privacy.history_backfill", "Import past activity", HISTORY, { after: () => renderHistory() });
   return [
     note("Busyholm reads your agents' activity logs and transcripts to count events and never keeps, shows or sends their text. No outbound network connections; loopback only."),
     group(
-      switchRow("privacy.history_backfill", "Import past activity (counts only)", "Not available in this version.", { disabled: true }),
+      history,
     ),
     h("div.actions", null, errEl, delBtn),
   ];
@@ -930,6 +969,12 @@ async function start() {
     syncAll(false);
   });
   core.onConnectStatus((st) => setConnect(st));
+  const setPast = (p) => ((past = p || past), renderHistory());
+  const setWorld = (w) => ((pastCounts = M.historyCounts(w && w.ledger)), renderHistory());
+  core.onHistory(setPast);
+  core.onWorldInputs(setWorld);
+  core.history().then(setPast);
+  core.getWorldInputs().then(setWorld);
 
   const [settings, status] = await Promise.all([core.getSettings(), core.connectStatus()]);
   if (settings && typeof settings === "object") {

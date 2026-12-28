@@ -7,10 +7,10 @@
 //! shell writes neither file, so there is still exactly one writer per file.
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
-use collector::{Clock, CollectorOutput, EventBus, SystemClock};
+use collector::{Clock, CollectorOutput, EventBus, Origin, OriginSink, SystemClock};
 use sidecar::Roots;
 
 use crate::hub::{Collector, Feed, FeedSender};
@@ -21,6 +21,10 @@ pub struct RealCollector {
     /// INT-2: where the installer's hook state comes from; attached to each run's event bus.
     pub hooks: Option<crate::hooks_link::HooksLink>,
     pub skip_flush: Arc<AtomicBool>,
+    /// Where each agent's hooks come from; read by the shell when a click asks for the agent.
+    pub apps: crate::agent_apps::AgentApps,
+    /// The opt-in history import; it reads through this run's collector.
+    pub history: Option<crate::history_link::HistoryLink>,
 }
 
 impl RealCollector {
@@ -29,11 +33,21 @@ impl RealCollector {
         use std::hash::{BuildHasher, Hasher};
         let mut h = std::collections::hash_map::RandomState::new().build_hasher();
         h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
-        RealCollector { data_dir, seed: h.finish() as u32, hooks: None, skip_flush: Arc::new(AtomicBool::new(false)) }
+        RealCollector { data_dir, seed: h.finish() as u32, hooks: None, skip_flush: Arc::new(AtomicBool::new(false)), apps: Default::default(), history: None }
     }
 
     pub fn with_hooks(mut self, hooks: crate::hooks_link::HooksLink) -> Self {
         self.hooks = Some(hooks);
+        self
+    }
+
+    pub fn with_history(mut self, history: crate::history_link::HistoryLink) -> Self {
+        self.history = Some(history);
+        self
+    }
+
+    pub fn with_apps(mut self, apps: crate::agent_apps::AgentApps) -> Self {
+        self.apps = apps;
         self
     }
 }
@@ -64,8 +78,14 @@ impl Collector for RealCollector {
         // INT-2: the installer's hook state goes to this run's bus; the link replays the newest reports now.
         if let Some(link) = &self.hooks {
             let hooks_sender = sender.clone();
-            link.attach(Box::new(move |tool, status| !matches!(hooks_sender.hooks(tool, status), Err(collector::SendError::Closed))));
+            link.attach(Box::new(move |tool, status| hooks_sender.hooks(tool, status).is_ok()));
         }
+        if let Some(history) = &self.history {
+            let (roots, clock, counted) = (roots.clone(), clock.clone(), sender.clone());
+            history.attach(Arc::new(move |first, stop, progress| sidecar::history::import(&roots, clock.as_ref(), first, stop, progress)), Arc::new(move |days| counted.history(days).is_ok()));
+        }
+        let apps = self.apps.clone();
+        let origins = look_up_aside(move |agents, o| apps.record(agents, crate::platform::agent_app(o.parent, o.app.as_deref())));
         std::thread::scope(|s| {
             // Turn the hub's stop flag into the collector's own shutdown message.
             s.spawn(|| {
@@ -79,7 +99,7 @@ impl Collector for RealCollector {
                     let _ = sender.shutdown();
                 }
             });
-            let r = sidecar::run(self.data_dir.clone(), self.seed, &roots, clock, bus, |o| {
+            let r = sidecar::run_with_origins(self.data_dir.clone(), self.seed, &roots, clock, bus, Some(origins), |o| {
                 let ok = match o {
                     CollectorOutput::Snapshot(s) => out.send(Feed::Snapshot(s)),
                     CollectorOutput::Moment(m) => out.send(Feed::Moment(m)),
@@ -91,7 +111,55 @@ impl Collector for RealCollector {
             if let Some(link) = &self.hooks {
                 link.detach();
             }
+            if let Some(history) = &self.history {
+                history.detach();
+            }
             r.map_err(|e| format!("collector: {}", e.kind()))
         })
+    }
+}
+
+/// A hook waits this long for the lookup of its app: until it is answered its process is sure to be there.
+const LOOKUP: Duration = Duration::from_millis(100);
+
+/// Runs `look_up` on a thread of its own. It asks macOS about running apps, and a slow answer must not hold an alert
+/// back. While one hangs, a few hooks wait for `LOOKUP` and the rest go on at once.
+fn look_up_aside(look_up: impl Fn(&[&str], &Origin) + Send + 'static) -> OriginSink {
+    type Job = (Vec<String>, Origin, mpsc::Sender<()>);
+    let (jobs, inbox) = mpsc::sync_channel::<Job>(4);
+    let _ = std::thread::Builder::new().name("bh-agent-apps".into()).spawn(move || {
+        for (agents, origin, done) in inbox {
+            look_up(&agents.iter().map(String::as_str).collect::<Vec<_>>(), &origin);
+            let _ = done.send(());
+        }
+    });
+    Arc::new(move |agents, origin| {
+        let (done, answer) = mpsc::channel();
+        if jobs.try_send((agents.iter().map(|a| a.to_string()).collect(), origin.clone(), done)).is_ok() {
+            let _ = answer.recv_timeout(LOOKUP);
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hook_waits_for_its_app_but_not_for_a_system_that_hangs() {
+        let origin = Origin { parent: Some(42), app: None };
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let sink = look_up_aside(move |agents, o| s.lock().unwrap().push((agents.join(","), o.parent)));
+        sink(&["a", "b"], &origin);
+        assert_eq!(*seen.lock().unwrap(), [("a,b".to_string(), Some(42))], "known before the hook is answered");
+
+        let (_hold, held) = mpsc::channel::<()>();
+        let sink = look_up_aside(move |_, _| { let _ = held.recv(); });
+        let start = std::time::Instant::now();
+        for _ in 0..200 {
+            sink(&["a"], &origin);
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
     }
 }

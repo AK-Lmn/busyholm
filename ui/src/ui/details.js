@@ -6,10 +6,11 @@ import * as core from "./core.js";
 import * as M from "./model.js";
 import { h, fill, applyAppearance } from "./dom.js";
 import { icon } from "./icons.js";
-import { makeClock, loadPortraits, hydratePortraits, agentRow, limitItem, coverageRow, computeProgress, holmBlock } from "./views.js";
+import { makeClock, refreshWhileVisible, loadPortraits, hydratePortraits, agentRow, makeApps, limitItem, coverageRow, computeProgress, holmBlock } from "./views.js";
 
 const $ = (id) => document.getElementById(id);
 const clock = makeClock();
+const apps = makeApps(() => render());
 const HOST = { cli: "in a terminal", desktop: "in the desktop app", vscode: "in VS Code", sdk: "through the SDK", ide: "in an editor", other: "" };
 const MAX_LOG = 30;
 
@@ -18,6 +19,7 @@ let settings = core.boot().settings;
 let worldInputs = core.boot().world_inputs || null;
 let progress = undefined;
 let progressSeq = 0;
+let progressDay = null;
 let focusedAgent = null;
 const log = [];
 
@@ -41,6 +43,10 @@ function nameOf(agentId, tool) {
 
 function render() {
   const now = clock.now();
+  if (progressDay !== null && progressDay !== M.localDay(now)) {
+    progress = undefined;
+    refreshProgress();
+  }
   const agents = M.agentsOf(snapshot);
   const sum = M.summary(snapshot);
   const counts = M.toolCounts(agents);
@@ -70,9 +76,12 @@ function render() {
     $("agents-hint").hidden = sorted.length < 2;
     const rows = sorted.map((a) => {
       const helpers = M.helpersOf(agents, a.id);
-      const row = agentRow(a, { settings, counts, now, helpers: helpers.length });
+      const row = agentRow(a, { settings, counts, now, helpers: helpers.length, apps });
       row.classList.add("d-row");
       row.tabIndex = -1;
+      // The list is one tab stop; Enter on a row does what its button does.
+      const go = row.querySelector(".go-btn");
+      if (go) go.tabIndex = -1;
       const host = HOST[a.host] || "";
       const extra = [host ? "Running " + host : null, "started " + M.clockTime(a.started_at), a.confidence === "inferred" ? "not confirmed since a restart" : null].filter(Boolean).join(", ");
       row.querySelector(".agent-copy").append(h("span.agent-extra", { text: extra.charAt(0).toUpperCase() + extra.slice(1), "aria-hidden": "true" }));
@@ -113,6 +122,9 @@ function render() {
 
   if (progress !== undefined) {
     fill($("holm"), holmBlock(progress));
+    const past = M.historyCounts(worldInputs && worldInputs.ledger);
+    $("stone").hidden = !past;
+    if (past) fill($("stone"), h("strong", { text: "Founders' Stone" }), h("span", { text: M.historyText(past) }));
     $("holm-aside").textContent = progress ? progress.tier + (progress.total ? ", " + progress.done + " of " + progress.total + " built" : "") : "";
   }
   $("holm-section").hidden = progress === undefined;
@@ -187,20 +199,23 @@ function onMoment(m) {
 }
 
 function applySnapshot(s) {
-  if (!s || typeof s !== "object" || !Array.isArray(s.agents)) return;
-  if (snapshot && typeof s.t === "number" && s.t < snapshot.t) return;
+  if (!M.acceptSnapshot(snapshot, s, Date.now())) return;
   snapshot = s;
   clock.update(s);
   render();
+  apps.refresh();
 }
 
 async function refreshProgress() {
   const seq = ++progressSeq;
+  const now = clock.now();
+  progressDay = M.localDay(now);
   try {
-    const p = await computeProgress(worldInputs, clock.now());
+    const p = await computeProgress(worldInputs, now);
     if (seq !== progressSeq) return;
     progress = p;
   } catch (e) {
+    if (seq !== progressSeq) return;
     console.warn("busyholm: island progress unavailable", e);
     progress = null;
   }
@@ -212,6 +227,7 @@ $("agent-list").addEventListener("keydown", (e) => {
   const rows = [...$("agent-list").querySelectorAll(".d-row")];
   const i = rows.indexOf(document.activeElement);
   if (i < 0 || rows.length === 0) return;
+  if (e.key === "Enter") return void apps.go(rows[i].dataset.agent);
   let j = i;
   if (e.key === "ArrowDown") j = Math.min(rows.length - 1, i + 1);
   else if (e.key === "ArrowUp") j = Math.max(0, i - 1);
@@ -234,7 +250,7 @@ $("btn-ambient").addEventListener("click", () => core.open("ambient"));
 $("btn-strip").addEventListener("click", async () => {
   const next = JSON.parse(JSON.stringify(settings));
   next.strip.enabled = !next.strip.enabled;
-  const r = await core.setSettings(next);
+  const r = await core.setSettings(next, settings);
   if (r.ok) settings = r.settings;
   render();
 });
@@ -273,6 +289,4 @@ loadPortraits().then(() => hydratePortraits($("agent-list"), 44));
   if (!worldInputs) worldInputs = await core.getWorldInputs();
   refreshProgress();
 })();
-setInterval(() => {
-  if (document.visibilityState !== "hidden" && !(core.boot().test && core.boot().test.freeze)) render();
-}, 30000);
+refreshWhileVisible(render);

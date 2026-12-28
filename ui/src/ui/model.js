@@ -81,6 +81,17 @@ export function projectNamesOn(settings) {
   return !!(settings && settings.privacy && settings.privacy.project_names === true);
 }
 
+export function acceptSnapshot(snapshot, s, now) {
+  if (!s || typeof s !== "object" || !Array.isArray(s.agents)) return false;
+  if (!snapshot || typeof s.t !== "number") return true;
+  // The live collector and these windows share the machine clock. After a
+  // rollback the pre-change copy is in the future, even if it arrives last.
+  // A few seconds ahead is only the usual small difference.
+  const future = (t) => t > now + 5000;
+  if (!snapshot.demo && !s.demo && future(snapshot.t) !== future(s.t)) return !future(s.t);
+  return s.t >= snapshot.t;
+}
+
 export function agentsOf(snapshot) {
   return snapshot && Array.isArray(snapshot.agents) ? snapshot.agents : [];
 }
@@ -441,6 +452,19 @@ export function todayText(today) {
 export function localDay(ms) {
   const d = new Date(ms);
   return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+
+/** What the history import counted, for the Founders' Stone. null without one. */
+export function historyCounts(ledger) {
+  const days = Object.values((ledger && ledger.backfill && ledger.backfill.days) || {});
+  if (!days.length) return null;
+  const sum = (k) => days.reduce((n, tools) => n + Object.values(tools).reduce((m, c) => m + (c[k] || 0), 0), 0);
+  return { days: days.length, turns: sum("turns"), sessions: sum("sessions"), hours: Math.round(sum("working_seconds") / 3600) };
+}
+
+export function historyText(c) {
+  const n = (v, one) => v.toLocaleString("en-US") + " " + one + (v === 1 ? "" : "s");
+  return [n(c.days, "day"), n(c.turns, "finished turn"), n(c.sessions, "session"), n(c.hours, "hour") + " of work"].join(", ");
 }
 
 /** The ledger without one day (to measure what that day earned). */

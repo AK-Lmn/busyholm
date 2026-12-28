@@ -5,11 +5,12 @@ import * as core from "./core.js";
 import * as M from "./model.js";
 import { h, fill, applyAppearance } from "./dom.js";
 import { icon } from "./icons.js";
-import { makeClock, loadPortraits, hydratePortraits, agentRow, limitItem, coverageRow, computeProgress, holmBlock } from "./views.js";
+import { makeClock, refreshWhileVisible, loadPortraits, hydratePortraits, agentRow, makeApps, limitItem, coverageRow, computeProgress, holmBlock } from "./views.js";
 
 const $ = (id) => document.getElementById(id);
 const MAX_ROWS = 4;
 const clock = makeClock();
+const apps = makeApps(() => render());
 const q = new URLSearchParams(location.search);
 if (q.get("glass") === "1" || window.__BH_GLASS__ === true) document.documentElement.classList.add("glass");
 if (q.get("wallpaper") === "1") document.documentElement.classList.add("wallpaper", "glass");
@@ -19,6 +20,7 @@ let settings = core.boot().settings;
 let worldInputs = core.boot().world_inputs || null;
 let progress = undefined; // undefined: not computed yet; null: no ledger yet
 let progressSeq = 0;
+let progressDay = null;
 
 applyAppearance(settings, core.boot().os);
 
@@ -30,6 +32,10 @@ fill($("btn-ambient"), icon("moon"), h("span", { text: "Ambient" }));
 
 function render() {
   const now = clock.now();
+  if (progressDay !== null && progressDay !== M.localDay(now)) {
+    progress = undefined;
+    refreshProgress();
+  }
   const agents = M.agentsOf(snapshot);
   const sum = M.summary(snapshot);
   $("demo-badge").hidden = !(snapshot && snapshot.demo);
@@ -55,7 +61,7 @@ function render() {
     // one click away in the details window.
     const cap = Math.max(MAX_ROWS, sorted.filter((a) => a.state === "needs_you").length);
     const shown = sorted.length > cap + 1 ? sorted.slice(0, cap) : sorted;
-    const rows = shown.map((a) => agentRow(a, { settings, counts, now, helpers: M.helpersOf(agents, a.id).length }));
+    const rows = shown.map((a) => agentRow(a, { settings, counts, now, helpers: M.helpersOf(agents, a.id).length, apps }));
     const rest = sorted.length - shown.length;
     if (rest > 0) {
       rows.push(
@@ -66,7 +72,12 @@ function render() {
         ),
       );
     }
+    // A new snapshot rebuilds the rows; the keyboard stays on the same agent's button.
+    const row = document.activeElement && document.activeElement.classList.contains("go-btn") ? document.activeElement.closest(".agent-row") : null;
     fill(list, rows);
+    const again = row && rows.find((r) => r.dataset.agent === row.dataset.agent);
+    const button = again && again.querySelector(".go-btn");
+    if (button) button.focus();
   }
   hydratePortraits(list, 40);
 
@@ -123,20 +134,23 @@ function emptyState() {
 }
 
 function applySnapshot(s) {
-  if (!s || typeof s !== "object" || !Array.isArray(s.agents)) return;
-  if (snapshot && typeof s.t === "number" && s.t < snapshot.t) return;
+  if (!M.acceptSnapshot(snapshot, s, Date.now())) return;
   snapshot = s;
   clock.update(s);
   render();
+  apps.refresh();
 }
 
 async function refreshProgress() {
   const seq = ++progressSeq;
+  const now = clock.now();
+  progressDay = M.localDay(now);
   try {
-    const p = await computeProgress(worldInputs, clock.now());
+    const p = await computeProgress(worldInputs, now);
     if (seq !== progressSeq) return;
     progress = p;
   } catch (e) {
+    if (seq !== progressSeq) return;
     console.warn("busyholm: island progress unavailable", e);
     progress = null;
   }
@@ -162,7 +176,7 @@ $("btn-ambient").addEventListener("click", () => core.open("ambient"));
 $("btn-strip").addEventListener("click", async () => {
   const next = JSON.parse(JSON.stringify(settings));
   next.strip.enabled = !next.strip.enabled;
-  const r = await core.setSettings(next);
+  const r = await core.setSettings(next, settings);
   if (r.ok) settings = r.settings;
   render();
 });
@@ -187,7 +201,5 @@ loadPortraits().then(() => hydratePortraits($("agent-list"), 40));
 })();
 
 // Elapsed times tick while the popover is open.
-setInterval(() => {
-  if (document.visibilityState !== "hidden" && !(core.boot().test && core.boot().test.freeze)) render();
-}, 30000);
+refreshWhileVisible(render);
 window.__bhPopover = { render, get snapshot() { return snapshot; } };

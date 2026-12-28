@@ -36,6 +36,7 @@ impl LedgerStore {
     pub fn new(seed:u32,now:u64,calendar:Arc<dyn Calendar>)->Self {
         Self {value:Ledger{schema_version:Version,privacy:Privacy::default(),seed,founded_day:calendar.day(now),hooks_first_connected_day:None,days:BTreeMap::new(),day_totals:None,backfill:None},calendar,remainder:BTreeMap::new(),dirty:false,union_remainder:BTreeMap::new()}
     }
+    pub fn day(&self,at:u64)->String {self.calendar.day(at)}
     pub fn count(&mut self,tool:Tool,at:u64,counter:Counter) {
         let counts=self.value.days.entry(self.calendar.day(at)).or_default().entry(tool).or_insert_with(empty);
         let n=field(counts,counter);

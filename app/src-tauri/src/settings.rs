@@ -70,10 +70,10 @@ fn encode(s: &Settings) -> Result<Vec<u8>, String> {
 impl SettingsStore {
     pub fn load(dir: &Path) -> Result<(SettingsStore, LoadNote), String> {
         let path = dir.join("settings.json");
-        match std::fs::read_to_string(&path) {
-            Ok(text) => match busyholm_contracts::from_json::<Settings>(&text) {
-                Ok(s) => Ok((SettingsStore { path, current: s }, LoadNote::Loaded)),
-                Err(_) => {
+        match std::fs::read(&path) {
+            Ok(bytes) => match std::str::from_utf8(&bytes).ok().and_then(|text| busyholm_contracts::from_json::<Settings>(text).ok()) {
+                Some(s) => Ok((SettingsStore { path, current: s }, LoadNote::Loaded)),
+                None => {
                     // Keep the bad file for inspection; never delete user data.
                     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
                     let aside = dir.join(format!("settings.json.corrupt-{ts}"));
@@ -94,6 +94,28 @@ impl SettingsStore {
 
     pub fn get(&self) -> &Settings {
         &self.current
+    }
+
+    /// Apply only fields the page changed since it read `base`. A field such as
+    /// strip.display is one choice, even when its value is itself an object.
+    pub fn set_from_page(&mut self, base: &Settings, edited: Settings) -> Result<(), String> {
+        if base == self.get() {
+            return self.set(edited);
+        }
+        let base = serde_json::to_value(base).map_err(|e| e.to_string())?;
+        let mut merged = serde_json::to_value(self.get()).map_err(|e| e.to_string())?;
+        let page = serde_json::to_value(edited).map_err(|e| e.to_string())?;
+        for (group, fields) in page.as_object().ok_or("invalid settings")? {
+            // Settings v1 has one scalar (schema_version) and groups of fields.
+            if let Some(fields) = fields.as_object() {
+                for (key, value) in fields {
+                    if *value != base[group][key] {
+                        merged[group][key] = value.clone();
+                    }
+                }
+            }
+        }
+        self.set(busyholm_contracts::from_value(merged).map_err(|e| e.to_string())?)
     }
 
     pub fn set(&mut self, s: Settings) -> Result<(), String> {

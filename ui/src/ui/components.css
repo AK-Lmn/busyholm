@@ -27,6 +27,11 @@
 .elapsed { font-size: 11.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 [data-tone="alert"] .elapsed { color: var(--alert-ink); font-weight: 600; }
 .helpers { font-size: 10.5px; color: var(--text-tertiary); }
+.go-btn { flex: none; display: grid; place-items: center; width: 28px; height: 28px; margin: 0 -4px 0 -2px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--text-secondary); }
+.go-btn:hover { background: var(--hover); color: var(--text); }
+.go-btn:active { background: var(--press); }
+.go-btn .icon { width: 15px; height: 15px; }
+[data-tone="alert"] .go-btn { color: var(--alert-ink); }
 .inferred { font-size: 10.5px; color: var(--text-tertiary); }
 
 .empty { display: flex; gap: 12px; align-items: center; padding: 8px 6px 10px; }

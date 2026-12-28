@@ -1,12 +1,17 @@
 use collector_wp06::paths::{agy_root, opencode_data_dir, opencode_db};
 use std::path::Path;
 
+/// An absolute path of this system.
+fn abs(path: &str) -> String {
+    format!("{}{path}", if cfg!(windows) { "C:" } else { "" })
+}
+
 #[test]
 fn opencode_data_dir_follows_xdg_then_home() {
     let home = Path::new("/home/u");
     assert_eq!(opencode_data_dir(home, None), Path::new("/home/u/.local/share/opencode"));
     assert_eq!(opencode_data_dir(home, Some("")), Path::new("/home/u/.local/share/opencode"));
-    assert_eq!(opencode_data_dir(home, Some("/data/xdg")), Path::new("/data/xdg/opencode"));
+    assert_eq!(opencode_data_dir(home, Some(&abs("/data/xdg"))), Path::new(&abs("/data/xdg/opencode")));
     assert_eq!(opencode_data_dir(home, Some("relative/dir")), Path::new("/home/u/.local/share/opencode"), "a relative XDG value is ignored, as the XDG spec says");
     assert_eq!(opencode_db(Path::new("/d/opencode")), Path::new("/d/opencode/opencode.db"));
 }
@@ -35,11 +40,11 @@ fn database_candidates_follow_the_override_then_xdg_then_appdata() {
     };
     assert_eq!(opencode_db_candidates(home, &env(&[])), vec![Path::new("/home/u/.local/share/opencode/opencode.db")]);
     assert_eq!(
-        opencode_db_candidates(home, &env(&[("OPENCODE_DB", "/x/my.db"), ("XDG_DATA_HOME", "/d")])),
-        vec![Path::new("/x/my.db"), Path::new("/d/opencode/opencode.db")]
+        opencode_db_candidates(home, &env(&[("OPENCODE_DB", &abs("/x/my.db")), ("XDG_DATA_HOME", &abs("/d"))])),
+        vec![Path::new(&abs("/x/my.db")), Path::new(&abs("/d/opencode/opencode.db"))]
     );
     assert_eq!(opencode_db_candidates(home, &env(&[("OPENCODE_DB", "relative.db")])).len(), 1, "a relative override is ignored");
-    let c = opencode_db_candidates(home, &env(&[("APPDATA", "/ad")]));
-    assert_eq!(c.last().unwrap(), Path::new("/ad/opencode/opencode.db"));
+    let c = opencode_db_candidates(home, &env(&[("APPDATA", &abs("/ad"))]));
+    assert_eq!(c.last().unwrap(), Path::new(&abs("/ad/opencode/opencode.db")));
     assert_eq!(c.len(), 2);
 }

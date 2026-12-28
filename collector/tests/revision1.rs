@@ -101,3 +101,105 @@ fn identity_is_hmac_domain_separated_and_has_no_raw_id() {
     assert_eq!(id,"03162af9cc97389ef1463738066dd7d6");
     assert_ne!(id,h.instance(Tool::Codex,"bca1a700-0000-4000-8000-000000000001"));
 }
+
+#[test]
+fn an_urgent_request_respects_a_queued_change_to_its_hooks() {
+    use collector::contracts::snapshot::HooksStatus;
+    for (before,after,expected) in [
+        (HooksStatus::Installed,HooksStatus::Missing,0),
+        (HooksStatus::Missing,HooksStatus::Installed,1),
+    ] {
+        let mut c=Collector::new(Arc::new(FakeClock::new(BASE)),1);
+        c.set_hooks(Tool::Claude,before);
+        let bus=EventBus::bounded(8);
+        bus.sender().hooks(Tool::Claude,after).unwrap();
+        bus.sender().send(event("needs_permission",1,BASE)).unwrap();
+        let mut notices=0;
+        while let Ok(input)=bus.receiver.try_recv() {
+            match input {
+                CollectorInput::Hooks{tool,status}=>c.set_hooks(tool,status),
+                CollectorInput::Event(e)=>notices+=c.ingest(e).unwrap().iter().filter(|o|matches!(o,CollectorOutput::Moment(_))).count(),
+                _=>unreachable!(),
+            }
+        }
+        assert_eq!(notices,expected,"after {after:?}");
+        assert_eq!(c.snapshot().attention.needs_you,expected as u8);
+    }
+}
+
+/// The change to the hooks applies to every agent of the tool, so an end that came before it still counts.
+#[test]
+fn a_change_to_the_hooks_does_not_overtake_the_end_of_another_agents_turn() {
+    use collector::contracts::snapshot::HooksStatus;
+    let mut c=Collector::new(Arc::new(FakeClock::new(BASE)),1);
+    c.set_hooks(Tool::Claude,HooksStatus::Installed);
+    let of=|kind:&str,agent:&str| {let mut e=event(kind,1,BASE);e.instance=agent.repeat(32);e};
+    c.ingest(of("turn_start","b")).unwrap();
+    let bus=EventBus::bounded(8);
+    bus.sender().send(of("turn_end","b")).unwrap();
+    bus.sender().hooks(Tool::Claude,HooksStatus::Missing).unwrap();
+    bus.sender().send(of("needs_permission","a")).unwrap();
+    let mut order=Vec::new();
+    while let Ok(input)=bus.receiver.try_recv() {
+        order.push(match input {CollectorInput::Event(e)=>e.instance[..1].to_owned(),CollectorInput::Hooks{..}=>"hooks".into(),_=>unreachable!()});
+    }
+    assert_eq!(order,["b","hooks","a"]);
+}
+
+#[test]
+fn a_full_data_queue_cannot_lose_a_disconnect() {
+    use collector::contracts::snapshot::HooksStatus;
+    let mut c=Collector::new(Arc::new(FakeClock::new(BASE)),1);
+    c.set_hooks(Tool::Claude,HooksStatus::Installed);
+    let bus=EventBus::bounded(1);
+    let sender=bus.sender();
+    sender.send(event("heartbeat",1,BASE)).unwrap();
+    let result=sender.hooks(Tool::Claude,HooksStatus::Missing);
+    while let Ok(input)=bus.receiver.try_recv() {
+        match input {
+            CollectorInput::Hooks{tool,status}=>c.set_hooks(tool,status),
+            CollectorInput::Event(e)=>{c.ingest(e).unwrap();},
+            _=>unreachable!(),
+        }
+    }
+    sender.send(event("needs_permission",1,BASE)).unwrap();
+    let CollectorInput::Event(e)=bus.receiver.try_recv().unwrap() else {panic!()};
+    assert!(!c.ingest(e).unwrap().iter().any(|o|matches!(o,CollectorOutput::Moment(_))),"disconnect returned {result:?}");
+    assert_eq!(c.snapshot().attention.needs_you,0);
+    assert_eq!(result,Ok(()));
+}
+
+#[test]
+fn repeated_reports_while_full_keep_the_disconnect_before_the_reconnect() {
+    use collector::contracts::snapshot::HooksStatus::{Installed,Missing};
+    let bus=EventBus::bounded(1);
+    let sender=bus.sender();
+    sender.send(event("heartbeat",1,BASE)).unwrap();
+    for _ in 0..100 {
+        sender.hooks(Tool::Claude,Missing).unwrap();
+        sender.hooks(Tool::Claude,Installed).unwrap();
+    }
+    sender.shutdown().unwrap();
+    assert_eq!(sender.hooks(Tool::Claude,Missing),Err(collector::SendError::Closed));
+    assert!(matches!(bus.receiver.try_recv(),Ok(CollectorInput::Event(_))));
+    for expected in [Missing,Installed] {
+        assert!(matches!(bus.receiver.try_recv(),Ok(CollectorInput::Hooks{status,..}) if status==expected));
+    }
+    assert!(matches!(bus.receiver.try_recv(),Ok(CollectorInput::Shutdown)));
+}
+
+#[test]
+fn an_alert_cannot_start_before_its_session_after_clock_changes() {
+    let clock=Arc::new(FakeClock::new(BASE));
+    let mut c=Collector::new(clock.clone(),1);
+    c.ingest(event("turn_start",1,BASE)).unwrap();
+    clock.set_wall(BASE+3_600_000);
+    c.tick();
+    clock.set_wall(BASE-3_600_000);
+    c.ingest(event("needs_permission",1,clock.now_ms())).unwrap();
+    let s=c.snapshot();
+    let a=&s.agents[0];
+    assert_eq!(s.attention.oldest_since,Some(clock.now_ms()));
+    assert_eq!(a.since,clock.now_ms());
+    assert!(a.started_at<=a.since,"Details shows the session starting after its permission request");
+}

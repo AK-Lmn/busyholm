@@ -55,7 +55,7 @@ Per active day (at least one completed main-session turn), all tools summed:
 - **Structure costs unchanged from SPEC 4.5** (402 planks and 191 stone for all 12).
 - **One extra condition: the market hall waits for 12 finished active days.** No amount of volume can compress the village below two working weeks of use; it binds only for heavy and max.
 - **Decorations**: 24 items, 66 seeds in total; 8 are available from the start, the rest unlock with the structure they belong to; the pumpkin patch and leaf pile are autumn items, the snowman and sledge winter items (owned forever, shown in season; `src/seasons.ts`).
-- **Backfill** (opt-in history): the same daily curves over up to 31 days, then capped at 50 planks, 24 stone and 6 seeds, credited on the founding day; history never counts toward live stats or milestones.
+- **Backfill** (opt-in history): the same daily curves over up to 31 days, then capped at 50 planks, 24 stone and 6 seeds, credited on the day of the import (the founding day of a new island), so that an island that stands already keeps every building as it is; history never counts toward live stats or milestones.
 - **Steam demo**: three progression structures and six decorations, then building stops while the ledger keeps counting; the full edition on the same ledger catches up at once.
 
 ## 5. Pacing results (npm run sim, from world/grow)

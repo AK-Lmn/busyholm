@@ -37,7 +37,7 @@ pub fn setup(app: &AppHandle, data_dir: PathBuf, first_run_window: bool, hooks: 
     }
     // INT-2: tell the collector what the install manifest says, before and without waiting for it to start.
     connector.report_hooks();
-    app.manage(Wp11 { data_dir: data_dir.clone(), connector: Mutex::new(connector), notifier: Mutex::new(Notifier::new()), started: Instant::now() });
+    app.manage(Wp11 { data_dir: data_dir.clone(), connector: Mutex::new(connector), notifier: Mutex::new(Notifier::ordered()), started: Instant::now() });
     // Reminders (re-notify after 5 minutes) need a clock; snapshots only arrive on change.
     let h = app.clone();
     std::thread::Builder::new()
@@ -65,7 +65,6 @@ pub fn on_snapshot(app: &AppHandle, s: &Snapshot) {
     let prefs = Prefs::from(&core(app).settings());
     let out = st.notifier.lock().unwrap().on_snapshot(s, st.now(), &prefs);
     deliver(app, out);
-    tray_attention(app, s.attention.needs_you);
 }
 
 pub fn on_moment(app: &AppHandle, m: &Moment) {
@@ -87,14 +86,56 @@ fn deliver(app: &AppHandle, notices: Vec<Notice>) {
         if looking {
             continue;
         }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        core(app).apps.noticed(&n.title, &n.agent, now);
+        #[cfg(windows)]
+        crate::platform::name_notices_if_unknown(&app.config().identifier);
         if let Err(e) = app.notification().builder().title(&n.title).body(&n.body).show() {
             log("notification_error", json!({ "error": e.to_string() }));
+            continue;
         }
+        #[cfg(target_os = "macos")]
+        listen_for_clicks(app);
     }
 }
 
+/// A click on a notice goes to the agent it is about. The notification library is ready for this shortly after it
+/// has shown its first notice, on a thread of its own.
+#[cfg(target_os = "macos")]
+fn listen_for_clicks(app: &AppHandle) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LISTENING: AtomicBool = AtomicBool::new(false);
+    static TRYING: AtomicBool = AtomicBool::new(false);
+    if LISTENING.load(Ordering::SeqCst) || TRYING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for wait in [200u64, 800, 3000] {
+            std::thread::sleep(Duration::from_millis(wait));
+            if LISTENING.load(Ordering::SeqCst) {
+                break;
+            }
+            let h = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let target = h.clone();
+                let on = crate::platform::on_notice_click(std::sync::Arc::new(move |title, delivered| {
+                    let c = core(&target);
+                    let found = c.apps.agent_of_notice(&title, delivered).is_some_and(|agent| c.go_to_agent(&agent));
+                    if !found {
+                        c.open_surface("details");
+                    }
+                }));
+                LISTENING.store(on, Ordering::SeqCst);
+            });
+        }
+        log("notice_clicks", json!({ "on": LISTENING.load(Ordering::SeqCst) }));
+        TRYING.store(false, Ordering::SeqCst);
+    });
+}
+
 /// SPEC 4.3: the tray turns to a flag with a count while an agent needs you.
-fn tray_attention(app: &AppHandle, n: u8) {
+pub(super) fn tray_attention(app: &AppHandle, n: u8) {
     let Some(tray) = app.tray_by_id("main") else { return };
     let tip = match n {
         0 => "Busyholm".to_string(),
@@ -187,7 +228,7 @@ where
     }
     let disconnected_status = connector.lock().unwrap().status().ok();
     stop_collector_and_autostart();
-    *notifier.lock().unwrap() = Notifier::new();
+    *notifier.lock().unwrap() = Notifier::ordered();
     let r = connector.lock().unwrap().delete_data_files();
     match &r {
         Ok(s) => {
@@ -217,6 +258,8 @@ pub fn bh_delete_everything(window: WebviewWindow) -> Result<connect::Status, St
         || {
             c.stop_collector_without_flush();
             c.disable_autostart_for_delete();
+            #[cfg(windows)]
+            crate::platform::forget_notices(&app.config().identifier);
         },
         |s| {
             let _ = app.emit("bh:connect-status", s);
@@ -306,7 +349,7 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, &data_dir).unwrap();
         let connector = Mutex::new(Connector::new(layout.clone(), Some(sources.clone()), home.clone()));
-        let notifier = Mutex::new(Notifier::new());
+        let notifier = Mutex::new(Notifier::ordered());
         let (mut stopped, mut emitted, mut exited) = (false, false, false);
         let res = run_delete_everything(
             &connector,

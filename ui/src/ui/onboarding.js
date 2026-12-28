@@ -1,20 +1,13 @@
 // First-run onboarding (WP-11). Runs in the settings window. Steps: welcome and the privacy
 // promise; choose what to connect (hooks, the separate status line consent); preview the exact
-// changes; connect; the Codex /hooks review explained; history import (only when the collector
-// supports it); strip placement; done, with each tool's honest coverage state.
+// changes; connect; the Codex /hooks review explained; history import (opt-in, only when one of the
+// two agents is there); strip placement; done, with each tool's honest coverage state.
 // All hook changes are applied as ONE previewed plan, so a single Disconnect all undoes them.
 
 import * as core from "./core.js";
 import * as M from "./model.js";
 import { h, fill, applyAppearance } from "./dom.js";
 import { icon } from "./icons.js";
-
-/**
- * The collector does not implement the opt-in history import yet (collector/src/ledger.rs always
- * writes backfill: null, and SPEC Revision 1 item 5 defers it), so the step stays out of the flow
- * until it does. Turning this on without collector support would promise something that never happens.
- */
-const BACKFILL_AVAILABLE = false;
 
 const PARTS = [
   { part: "claude_hooks", title: "Claude Code", desc: "Bell and flag for permission requests and questions, plus working and finished states.", defaultOn: true },
@@ -41,7 +34,8 @@ function steps() {
   const s = ["welcome", "choose"];
   if (selected().length && status && status.shim_available) s.push("preview");
   if (connected.includes("codex_hooks") || (selected().includes("codex_hooks") && !connected.length)) s.push("codex");
-  if (BACKFILL_AVAILABLE) s.push("backfill");
+  // Only for somebody who has one of the two agents whose logs it reads.
+  if (status && status.parts.some((p) => (p.part === "claude_hooks" || p.part === "codex_hooks") && p.available)) s.push("backfill");
   s.push("strip", "done");
   return s;
 }
@@ -51,6 +45,7 @@ function selected() {
 }
 
 function show(step, focus = true) {
+  setError("ob-finish-error", "");
   flow = steps();
   index = Math.max(0, flow.indexOf(step));
   for (const sec of document.querySelectorAll("section[data-step]")) sec.hidden = sec.dataset.step !== step;
@@ -175,12 +170,15 @@ function setError(id, text) {
   e.textContent = text || "";
 }
 
-async function next() {
+async function next(skip = false) {
   if (busy) return;
   const step = current();
   busy = true;
-  $("ob-next").setAttribute("aria-busy", "true");
+  const button = $(skip ? "ob-skip" : "ob-next");
+  button.setAttribute("aria-busy", "true");
   try {
+    // Hold the navigation guard until the completion write and close both settle.
+    if (skip || step === "done") return await finish();
     if (step === "choose") {
       setError("ob-choose-error", "");
       const parts = selected();
@@ -207,12 +205,15 @@ async function next() {
       const s = steps();
       return show(s[s.indexOf("preview") + 1]);
     }
-    if (step === "done") return finish();
+    if (step === "backfill") {
+      await save((s) => (s.privacy.history_backfill = $("ob-backfill").checked), "ob-backfill-error");
+      if (!$("ob-backfill-error").hidden) return;
+    }
     const s = steps();
     return show(s[Math.min(s.length - 1, s.indexOf(step) + 1)]);
   } finally {
     busy = false;
-    $("ob-next").removeAttribute("aria-busy");
+    button.removeAttribute("aria-busy");
   }
 }
 
@@ -224,34 +225,39 @@ function back() {
 
 async function finish() {
   // A strip change still saving must land before the window closes.
-  await stripQueue.catch(() => {});
-  await core.onboardingDone();
+  await saves.catch(() => {});
+  setError("ob-finish-error", "");
+  if (!(await core.onboardingDone())) {
+    setError("ob-finish-error", "Busyholm could not save your setup status. Please try again.");
+    return;
+  }
   if (core.hasCore()) await core.close();
   else location.href = "settings.html?noredirect=1";
 }
 
-// Strip placement saves at once (the whole Settings object), so the strip moves while you look. Saves run one
-// after another, each built from the last accepted settings, so a quick second change cannot undo the first.
-let stripQueue = Promise.resolve();
-function saveStrip(mut) {
-  stripQueue = stripQueue.then(async () => {
+// Strip placement saves at once (the whole Settings object), so the strip moves while you look; the history import
+// starts when its step is left. Saves run one after another, each built from the last accepted settings, so a quick
+// second change cannot undo the first.
+let saves = Promise.resolve();
+function save(mut, errorId = "ob-strip-error") {
+  saves = saves.then(async () => {
     const next = JSON.parse(JSON.stringify(settings));
     mut(next);
     let r;
     try {
-      r = await core.setSettings(next);
+      r = await core.setSettings(next, settings);
     } catch (e) {
       r = { ok: false, error: "Busyholm could not save this setting." };
     }
     if (r && r.ok) {
       settings = r.settings;
-      setError("ob-strip-error", "");
+      setError(errorId, "");
     } else {
-      setError("ob-strip-error", (r && r.error) || "Busyholm could not save this setting.");
+      setError(errorId, (r && r.error) || "Busyholm could not save this setting.");
     }
     syncStrip();
   });
-  return stripQueue;
+  return saves;
 }
 
 function syncStrip() {
@@ -266,13 +272,13 @@ function syncStrip() {
 
 document.addEventListener("change", (e) => {
   const t = e.target;
-  if (t.name === "layer") saveStrip((s) => (s.strip.layer_mode = t.value));
-  if (t.name === "height") saveStrip((s) => (s.strip.height = Number(t.value)));
+  if (t.name === "layer") save((s) => (s.strip.layer_mode = t.value));
+  if (t.name === "height") save((s) => (s.strip.height = Number(t.value)));
 });
 
-$("ob-next").addEventListener("click", next);
+$("ob-next").addEventListener("click", () => next());
 $("ob-back").addEventListener("click", back);
-$("ob-skip").addEventListener("click", finish);
+$("ob-skip").addEventListener("click", () => next(true));
 
 // Residents on the hero hill (art.js draws the same papercut animals as the strip).
 async function drawHero() {
@@ -314,6 +320,7 @@ core.onConnectStatus((s) => {
   const s = await core.getSettings();
   if (s) settings = s;
   applyAppearance(settings, core.boot().os);
+  $("ob-backfill").checked = !!settings.privacy?.history_backfill;
   renderParts();
   syncStrip();
   show(q.get("step") && steps().includes(q.get("step")) ? q.get("step") : "welcome", false);

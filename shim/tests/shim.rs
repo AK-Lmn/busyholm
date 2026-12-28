@@ -122,8 +122,18 @@ struct Out {
 }
 
 fn run(args: &[&str], stdin: &[u8]) -> Out {
+    run_from(args, stdin, None)
+}
+
+/// `app`: the bundle identifier macOS gives every program started from that app.
+fn run_from(args: &[&str], stdin: &[u8], app: Option<&str>) -> Out {
     let start = Instant::now();
-    let mut child = Command::new(BIN).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut cmd = Command::new(BIN);
+    match app {
+        Some(app) => cmd.env("__CFBundleIdentifier", app),
+        None => cmd.env_remove("__CFBundleIdentifier"),
+    };
+    let mut child = cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let mut sin = child.stdin.take().unwrap();
     let input = stdin.to_vec();
     let w = thread::spawn(move || {
@@ -327,6 +337,25 @@ fn only_allowlisted_fields_reach_the_receiver() {
     assert_eq!(keys, ["agent_id", "hook_event_name", "prompt_id", "request_id", "session_id", "tool_name", "tool_use_id", "turn_id"]);
     assert_eq!(v["tool_name"], "Bash");
     assert_eq!(v["session_id"], "sess-1");
+}
+
+#[test]
+fn a_hook_names_the_app_it_runs_in_and_never_a_path() {
+    let r = start_receiver(Mode::Ok204);
+    let d = scratch("origin");
+    let rt = write_runtime(&d, r.port);
+    let mut heads = Vec::new();
+    for app in [Some("com.apple.Terminal"), Some("/Users/x/BHCANARY_path"), None] {
+        let o = run_from(&hook_args("claude", rt.to_str().unwrap()), br#"{"hook_event_name":"Stop","session_id":"s"}"#, app);
+        assert_silent_ok(&o);
+        let raw = r.seen.recv_timeout(Duration::from_secs(2)).expect("request");
+        assert!(!String::from_utf8_lossy(&raw).contains("BHCANARY"));
+        heads.push(split_request(&raw).0);
+    }
+    let parent = cfg!(target_os = "macos").then(|| std::process::id().to_string());
+    assert!(heads.iter().all(|h| header_of(h, "X-Busyholm-Parent") == parent));
+    let app = cfg!(target_os = "macos").then(|| "com.apple.Terminal".to_string());
+    assert_eq!(heads.iter().map(|h| header_of(h, "X-Busyholm-App")).collect::<Vec<_>>(), [app, None, None]);
 }
 
 #[test]
@@ -600,3 +629,20 @@ fn allowlist_is_a_whitelist_of_fresh_keys() {
     assert!(filter_statusline(br#"{"session_id":"s"}"#).is_none());
 }
 
+
+/// Codex on Windows gets no `--runtime`: the helper lives in `<data>/bin` and finds the file above it. Elsewhere the
+/// installer always names the file, and without it nothing is sent.
+#[test]
+fn without_a_runtime_argument_the_file_above_its_own_folder_counts() {
+    let r = start_receiver(Mode::Ok204);
+    let d = scratch("own-runtime");
+    write_runtime(&d, r.port);
+    let own = d.join("bin").join(format!("busyholm-hook{}", std::env::consts::EXE_SUFFIX));
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::fs::copy(BIN, &own).unwrap();
+    let mut child = Command::new(&own).args(["hook", "--agent", "codex"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(br#"{"hook_event_name":"Stop","session_id":"s-own"}"#).unwrap();
+    assert!(child.wait_with_output().unwrap().stdout.is_empty());
+    let raw = r.seen.recv_timeout(Duration::from_secs(2)).ok();
+    assert_eq!(raw.is_some_and(|raw| String::from_utf8_lossy(&raw).contains("s-own")), cfg!(windows));
+}

@@ -13,10 +13,11 @@ A cozy papercut river island that lives along the bottom of your screen and grow
 
 ## Features
 
-- **A strip along the bottom of the screen.** It floats above other windows without stealing focus, is click-through except where a resident or object is, and hides itself while another app is fullscreen.
+- **A strip along the bottom of the screen.** It floats above other windows without stealing focus, is click-through except for the bell and the residents that wait at it, and hides itself while another app is fullscreen.
 - **Real agent activity.** Collectors read Claude Code and Codex activity (hooks, status line, transcripts and activity logs). Adapters for OpenCode and Antigravity CLI are in the repository but not switched on in this version.
-- **Needs-you alerts.** A bell, a flag and an optional notification when an agent is waiting for a permission or an answer.
+- **Needs-you alerts.** A bell, a flag and an optional notification when an agent is waiting for a permission or an answer. On macOS a click on any of them brings forward the terminal or editor that agent runs in; so does the arrow beside an agent in the menu bar popover. It is the app that comes forward, not the exact tab.
 - **A world that grows.** A deterministic progression engine turns daily counts (completed turns, working time, active days) into planks, stone and seeds, and those into 12 structures and 24 decorations. Nothing rewards answering faster.
+- **A start from your past activity, if you want it.** Off until you switch it on, in onboarding or in Settings under Privacy. Busyholm then reads the Claude Code and Codex logs of the 30 days before your island started, once and in the background, and keeps only counts per day: finished turns, sessions and working time. When Claude Code and Codex worked at the same time, the hours of both are added together. The counts stand on a Founders' Stone and bring at most 50 planks, 24 stone and 6 seeds.
 - **Usage limits as weather.** The five-hour and weekly limit usage that the agents report shows up as sky and clouds.
 - **Ambient mode.** A fullscreen diorama view you open from the tray or with a shortcut.
 - **Papercut art, drawn in code.** There are no third-party art assets. The one bundled font, Fraunces, is under the SIL Open Font License.
@@ -29,7 +30,7 @@ Early software, version 0.1.
 | Platform | State |
 |---|---|
 | macOS | The first target. Builds are **unsigned and not notarised**, so Gatekeeper will warn on first launch. |
-| Windows | Compiles and has an acceptance script, but has not been run on a real Windows desktop. |
+| Windows | No download. It builds from source, and on GitHub's Windows Server 2025 its tests and a scripted first day of a user pass, on every change. What is missing there is in [`app/README.md`](app/README.md#known-limits-and-follow-ups). |
 | Linux | X11 only, experimental; the strip is withheld on window managers where click-through fails. Wayland has no strip yet (the details window is the fallback). |
 
 ## Install
@@ -44,6 +45,7 @@ You need these to build Busyholm yourself. The download above needs only macOS 1
 - Node.js 22.18 or newer and npm.
 - Rust 1.92 or newer. `rustup` is the easiest way.
 - Xcode Command Line Tools on macOS (`xcode-select --install`).
+- Python 3 for a release build.
 - Optional, for the browser tests only: `playwright-core` 1.64.0, `axe-core` 4.14.0 and a Chrome or Chromium install.
 
 If `cargo` is not on your PATH, `source tools/env.sh` adds the usual Homebrew and `~/.cargo` locations for the current shell.

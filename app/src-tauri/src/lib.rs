@@ -1,6 +1,7 @@
 //! Busyholm shell (WP-02). Pure logic lives in `geometry`, `clickthrough`, `hub`, `mock`, `settings`
 //! and `paths` (unit tested without a window system); the Tauri glue is in `shell`, per-OS code in
 //! `platform`.
+pub mod agent_apps;
 pub mod ambient;
 pub mod clickthrough;
 #[cfg(feature = "collector")]
@@ -8,6 +9,7 @@ pub mod collector_link;
 pub mod connect;
 pub mod fullscreen;
 pub mod geometry;
+pub mod history_link;
 pub mod hooks_link;
 pub mod hub;
 pub mod idle;

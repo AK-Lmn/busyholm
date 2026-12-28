@@ -15,8 +15,10 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
+use crate::agent_apps::AgentApps;
 use crate::clickthrough::{self, ClickThrough, Sample};
 use crate::geometry::{self, MonitorInfo, Os, PRect, Placement};
+use crate::history_link::HistoryLink;
 use crate::hub::{Collector, FeedSender, Hub, HubConfig, Outlet};
 use crate::mock::{MockCollector, MockMode};
 use crate::opts::Opts;
@@ -121,6 +123,11 @@ pub struct Core {
     world: Mutex<crate::world_inputs::Tracker>,
     world_gen: AtomicU64,
     watch_registered: AtomicBool,
+    apps: AgentApps,
+    history: HistoryLink,
+    /// Work for the main thread, in order; see `on_main`.
+    #[cfg(windows)]
+    later: Mutex<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>>,
 }
 
 fn core(app: &AppHandle) -> Arc<Core> {
@@ -188,11 +195,40 @@ fn set_frame(w: &WebviewWindow, r: PRect, scale: f64) {
     }
 }
 
+/// Windows reports a new scaling to the window, and the window library then moves it once more, sometimes only after we have
+/// placed it for that scaling.
+fn moved_away(w: &WebviewWindow, r: PRect) -> bool {
+    OS == Os::Windows
+        && (w.outer_position().is_ok_and(|p| (p.x, p.y) != (r.x, r.y)) || w.outer_size().is_ok_and(|s| (s.width, s.height) != (r.w, r.h)))
+}
+
 // ------------------------------------------------------------------------------------------------
 // Boot data for pages
 // ------------------------------------------------------------------------------------------------
 
+/// Hands work to the main thread from a thread of its own, one piece after the other.
+#[cfg(windows)]
+fn main_thread_queue(app: &AppHandle) -> std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>> {
+    let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for f in rx {
+            let _ = app.run_on_main_thread(f);
+        }
+    });
+    tx
+}
+
 impl Core {
+    /// Any thread: for work that may build a window. Asked on the main thread, `run_on_main_thread` runs it at once, that
+    /// is inside the command or menu event that asked, and on Windows a window built there hangs the app.
+    fn on_main(&self, f: impl FnOnce() + Send + 'static) {
+        #[cfg(windows)]
+        let _ = self.later.lock().unwrap().send(Box::new(f));
+        #[cfg(not(windows))]
+        let _ = self.app.run_on_main_thread(f);
+    }
+
     fn settings(&self) -> Settings {
         self.settings.lock().unwrap().get().clone()
     }
@@ -290,6 +326,8 @@ impl Core {
                 .skip_taskbar(true)
                 .focused(false)
                 .focusable(false)
+                // The strip is never the active window, so every click on it is a first click.
+                .accept_first_mouse(true)
                 .always_on_top(true)
                 .visible(false)
                 .visible_on_all_workspaces(true)
@@ -320,6 +358,13 @@ impl Core {
         let me = self.clone();
         std::thread::spawn(move || me.check_fullscreen());
         Ok(())
+    }
+
+    /// Main thread. A failure is logged; the 5 s check tries again.
+    fn create_strip_or_say(self: &Arc<Self>) {
+        if let Err(e) = self.create_strip() {
+            log("strip_error", json!({ "error": e }));
+        }
     }
 
     fn log_placement(&self, m: &MonitorInfo, p: Placement) {
@@ -408,9 +453,7 @@ impl Core {
     fn relayout(self: &Arc<Self>, force: bool) {
         let Some(w) = self.app.get_webview_window("strip") else {
             if self.settings().strip.enabled && platform::strip_support() == StripSupport::Supported {
-                if let Err(e) = self.create_strip() {
-                    log("strip_error", json!({ "error": e }));
-                }
+                self.create_strip_or_say();
             }
             return;
         };
@@ -428,7 +471,7 @@ impl Core {
             st.monitor = Some(ms[p.monitor].clone());
             old
         };
-        if !force && old == Some(p) {
+        if !force && old == Some(p) && !moved_away(&w, own.unwrap_or(p.rect)) {
             return;
         }
         set_frame(&w, p.rect, p.scale);
@@ -490,6 +533,17 @@ impl Core {
         });
     }
 
+    /// Main thread.
+    fn go_to_agent(&self, agent: &str) -> bool {
+        let app = self.apps.get(agent);
+        let found = app.as_ref().is_some_and(platform::bring_forward);
+        if let (Some(app), false) = (&app, found) {
+            self.apps.forget(app);
+        }
+        log("go_to_agent", json!({ "known": app.is_some(), "found": found }));
+        found
+    }
+
     fn on_attention(self: &Arc<Self>, needs_you: bool) {
         let changed = {
             let mut st = self.strip.lock().unwrap();
@@ -505,7 +559,7 @@ impl Core {
 }
 
 // ------------------------------------------------------------------------------------------------
-// Click-through poller (SPEC 6.3): 30 Hz near the strip, 4 Hz elsewhere, parked while hidden.
+// Click-through poller (SPEC 6.3): 30 Hz near the strip, 4 Hz elsewhere (10 Hz while somebody waits), parked while hidden.
 // ------------------------------------------------------------------------------------------------
 
 impl Core {
@@ -548,7 +602,7 @@ impl Core {
             let rects = self.poll.hits.lock().unwrap().rects().to_vec();
             let a = ct.step(&sample, &rects);
             self.apply_actions(a);
-            let interval = ct.interval(&sample);
+            let interval = ct.interval(&sample, &rects);
             if self.opts.oracle && interval == ct.cfg.fast && last_oracle.elapsed() >= Duration::from_millis(300) {
                 last_oracle = Instant::now();
                 if let Some((x, y)) = cur {
@@ -594,8 +648,11 @@ impl Core {
         if let Some(m) = self.strip.lock().unwrap().monitor.clone() {
             return Some(m);
         }
+        // Without a strip (switched off since the start) the display named in the settings still counts.
+        let s = self.settings();
+        let named = match &s.strip.display { StripDisplay::Named { name } => Some(name.as_str()), _ => None };
         let ms = monitors(&self.app);
-        geometry::pick_monitor(&ms, None, OS).map(|i| ms[i].clone())
+        geometry::pick_monitor(&ms, named, OS).map(|i| ms[i].clone())
     }
 
     /// Main thread. Ambient mode on demand (SPEC 6.4; manual by default per Revision 1).
@@ -618,8 +675,11 @@ impl Core {
             .visible_on_all_workspaces(true)
             // Focus after prepare_ambient, which first remembers the frontmost app (macOS).
             .focused(false)
-            .initialization_script(self.boot_script("ambient"))
-            .build();
+            .initialization_script(self.boot_script("ambient"));
+        // The shadow of a window without a frame takes a border inside it, where the desktop shows through.
+        #[cfg(windows)]
+        let r = r.shadow(false);
+        let r = r.build();
         match r {
             Ok(w) => {
                 set_frame(&w, b, s);
@@ -732,7 +792,7 @@ impl Core {
         let mut x = ax + aw / 2.0 - w_px / 2.0;
         let below = ay + ah / 2.0 < (m.bounds.y as f64 + m.bounds.h as f64 / 2.0);
         let mut y = if below { ay + ah + 6.0 * s } else { ay - h_px - 6.0 * s };
-        x = x.clamp(m.work.x as f64 + 8.0 * s, (m.work.right() as f64 - w_px - 8.0 * s).max(m.work.x as f64));
+        x = geometry::popover_x(m.work, s, w_px, x);
         y = y.clamp(m.work.y as f64, (m.work.bottom() as f64 - h_px).max(m.work.y as f64));
         let r = WebviewWindowBuilder::new(&self.app, "popover", WebviewUrl::App("popover.html".into()))
             .title("Busyholm")
@@ -774,6 +834,27 @@ impl Core {
         }
     }
 
+    /// First run can open Settings before create_strip has recorded its placement.
+    fn window_area(&self, win: &WebviewWindow) -> Option<(PRect, f64)> {
+        let strip = self.settings().strip;
+        if !strip.enabled || platform::strip_support() != StripSupport::Supported {
+            return None;
+        }
+        let current = win.current_monitor().ok()??;
+        let m = monitor_to_info(&current, None, false);
+        let ms = monitors(&self.app);
+        let named = match &strip.display { StripDisplay::Named { name } => Some(name.as_str()), _ => None };
+        let reserved = self.strip.lock().unwrap().reserved;
+        let placement = geometry::place(&ms, named, OS, strip.height, reserved)?;
+        if m.bounds != ms[placement.monitor].bounds {
+            return None;
+        }
+        // A reserved strip may already be outside the reported work area.
+        let bottom = reserved.unwrap_or(placement.rect).y.min(m.work.bottom());
+        let h = u32::try_from(bottom - m.work.y).ok()?;
+        Some((PRect { h, ..m.work }, m.scale))
+    }
+
     /// Main thread. Ordinary decorated, focusable windows (settings, details).
     fn open_window(self: &Arc<Self>, label: &str) {
         if let Some(w) = self.app.get_webview_window(label) {
@@ -785,16 +866,35 @@ impl Core {
             "settings" => ("Busyholm Settings", "settings.html", 560.0, 640.0),
             _ => ("Busyholm", "details.html", 440.0, 560.0),
         };
+        // Only on macOS. On Linux a hidden window does not know its size yet, and GTK drops the
+        // focus request of a window that is not on the screen.
+        let fit = cfg!(target_os = "macos");
         let r = WebviewWindowBuilder::new(&self.app, label, WebviewUrl::App(page.into()))
             .title(title)
             .inner_size(w, h)
             .min_inner_size(320.0, 320.0)
             .center()
+            .visible(!fit)
             .focused(true)
             .initialization_script(self.boot_script(label))
             .build();
         match r {
             Ok(win) => {
+                if fit {
+                    // Measure the title bar and borders before showing the window. Tauri sets
+                    // the outer position but takes the inner size.
+                    if let (Some((area, scale)), Ok(pos), Ok(outer), Ok(inner)) =
+                        (self.window_area(&win), win.outer_position(), win.outer_size(), win.inner_size())
+                    {
+                        let frame = PRect { x: pos.x, y: pos.y, w: outer.width, h: outer.height };
+                        let fitted = geometry::fit_window(area, frame);
+                        if fitted != frame {
+                            let h = inner.height.saturating_sub(frame.h - fitted.h).max(1);
+                            set_frame(&win, PRect { w: inner.width, h, ..fitted }, scale);
+                        }
+                    }
+                    let _ = win.show();
+                }
                 let _ = win.set_focus();
                 log("window", json!({ "label": label }));
             }
@@ -805,7 +905,7 @@ impl Core {
     fn open_surface(self: &Arc<Self>, surface: &str) {
         let me = self.clone();
         let s = surface.to_string();
-        let _ = self.app.run_on_main_thread(move || match s.as_str() {
+        self.on_main(move || match s.as_str() {
             "ambient" => me.open_ambient(),
             "popover" => {
                 let anchor = me.app.tray_by_id("main").and_then(|t| t.rect().ok().flatten()).map(|r| {
@@ -826,13 +926,17 @@ impl Core {
 // ------------------------------------------------------------------------------------------------
 
 impl Core {
-    fn update_settings(self: &Arc<Self>, new: Settings) -> Result<Settings, String> {
-        let old = self.settings();
-        self.settings.lock().unwrap().set(new.clone())?;
+    fn update_settings(self: &Arc<Self>, edit: impl FnOnce(&mut SettingsStore) -> Result<(), String>) -> Result<Settings, String> {
+        let (old, new) = {
+            let mut store = self.settings.lock().unwrap();
+            let old = store.get().clone();
+            edit(&mut store)?;
+            (old, store.get().clone())
+        };
         log("settings_saved", json!({}));
         let me = self.clone();
         let (o, n) = (old.clone(), new.clone());
-        let _ = self.app.run_on_main_thread(move || me.apply_settings_change(&o, &n));
+        self.on_main(move || me.apply_settings_change(&o, &n));
         let _ = self.app.emit("bh:settings", &new);
         Ok(new)
     }
@@ -841,7 +945,7 @@ impl Core {
     fn apply_settings_change(self: &Arc<Self>, old: &Settings, new: &Settings) {
         if old.strip.enabled != new.strip.enabled {
             if new.strip.enabled && self.app.get_webview_window("strip").is_none() && platform::strip_support() == StripSupport::Supported {
-                let _ = self.create_strip();
+                self.create_strip_or_say();
             }
             self.set_hidden(Hide::Disabled, !new.strip.enabled);
         }
@@ -859,6 +963,7 @@ impl Core {
         if old.ambient.shortcut != new.ambient.shortcut {
             self.register_shortcuts();
         }
+        self.history.want(new.privacy.history_backfill);
         self.sync_tray();
     }
 
@@ -880,6 +985,7 @@ impl Core {
         self.apply_autostart(false);
         self.register_shortcuts();
         self.world.lock().unwrap().clear();
+        self.history.want(false);
         let _ = self.app.emit("bh:settings", &fresh);
     }
 
@@ -910,10 +1016,12 @@ impl Core {
         }
     }
 
-    fn set_layer_mode(self: &Arc<Self>, mode: LayerMode) {
-        let mut s = self.settings();
-        s.strip.layer_mode = mode;
-        let _ = self.update_settings(s);
+    fn tray_edit(self: &Arc<Self>, edit: impl FnOnce(&mut Settings)) {
+        let _ = self.update_settings(|store| {
+            let mut s = store.get().clone();
+            edit(&mut s);
+            store.set(s)
+        });
     }
 }
 
@@ -956,19 +1064,11 @@ fn build_tray(app: &AppHandle, c0: &Arc<Core>) -> tauri::Result<()> {
                 "details" => c.open_surface("details"),
                 "settings" => c.open_surface("settings"),
                 "ambient" => c.open_surface("ambient"),
-                "strip" => {
-                    let mut s = c.settings();
-                    s.strip.enabled = !s.strip.enabled;
-                    let _ = c.update_settings(s);
-                }
-                "layer_on_top" => c.set_layer_mode(LayerMode::OnTop),
-                "layer_behind" => c.set_layer_mode(LayerMode::BehindWindows),
-                "layer_reserve" => c.set_layer_mode(LayerMode::ReserveSpace),
-                "autostart" => {
-                    let mut s = c.settings();
-                    s.other.launch_at_login = !s.other.launch_at_login;
-                    let _ = c.update_settings(s);
-                }
+                "strip" => c.tray_edit(|s| s.strip.enabled = !s.strip.enabled),
+                "layer_on_top" => c.tray_edit(|s| s.strip.layer_mode = LayerMode::OnTop),
+                "layer_behind" => c.tray_edit(|s| s.strip.layer_mode = LayerMode::BehindWindows),
+                "layer_reserve" => c.tray_edit(|s| s.strip.layer_mode = LayerMode::ReserveSpace),
+                "autostart" => c.tray_edit(|s| s.other.launch_at_login = !s.other.launch_at_login),
                 "quit" => app.exit(0),
                 _ => {}
             }
@@ -980,7 +1080,7 @@ fn build_tray(app: &AppHandle, c0: &Arc<Core>) -> tauri::Result<()> {
                 let z = rect.size.to_physical::<f64>(1.0);
                 let anchor = (p.x, p.y, z.width, z.height);
                 let c2 = c.clone();
-                let _ = c.app.run_on_main_thread(move || c2.toggle_popover(Some(anchor)));
+                c.on_main(move || c2.toggle_popover(Some(anchor)));
             }
         })
         .build(app)?;
@@ -1016,6 +1116,9 @@ impl Outlet for TauriOutlet {
         if let Some(c) = self.app.try_state::<Arc<Core>>() {
             c.inner().on_attention(s.attention.needs_you > 0);
         }
+        wp11_glue::tray_attention(&self.app, s.attention.needs_you);
+    }
+    fn observe_snapshot(&self, s: &Snapshot) {
         wp11_glue::on_snapshot(&self.app, s);
     }
     fn moment(&self, m: &Moment) {
@@ -1030,11 +1133,27 @@ impl Outlet for TauriOutlet {
         if let Some(c) = self.app.try_state::<Arc<Core>>() {
             let c = c.inner();
             c.world.lock().unwrap().set_ledger(l.clone());
+            c.history.ledger(l);
             c.schedule_world_publish();
         }
     }
     fn note(&self, event: &str, data: serde_json::Value) {
         log(event, data);
+    }
+}
+
+/// The pages hear every step of the history import. One that found nothing or failed switches itself off, so the next
+/// start does not read everything again unasked.
+fn history_changed(app: &AppHandle, state: crate::history_link::State) {
+    use crate::history_link::State;
+    log("history", json!(state));
+    let _ = app.emit("bh:history", state);
+    if let (State::Nothing { .. } | State::Failed, Some(c)) = (state, app.try_state::<Arc<Core>>()) {
+        let _ = c.inner().update_settings(|store| {
+            let mut s = store.get().clone();
+            s.privacy.history_backfill = false;
+            store.set(s)
+        });
     }
 }
 
@@ -1053,23 +1172,23 @@ impl Collector for NullCollector {
     }
 }
 
-fn pick_collector(opts: &Opts, data_dir: &std::path::Path, hooks: crate::hooks_link::HooksLink) -> Box<dyn Collector> {
+fn pick_collector(opts: &Opts, data_dir: &std::path::Path, hooks: crate::hooks_link::HooksLink, apps: AgentApps, history: HistoryLink) -> Box<dyn Collector> {
     if let Some(dir) = &opts.mock {
         let mode = if opts.mock_static { MockMode::Static } else { MockMode::Cycle { period: Duration::from_secs(3) } };
         return Box::new(MockCollector::new(dir.clone(), mode).with_pick(opts.mock_fixture.clone()));
     }
-    default_collector(data_dir, hooks)
+    default_collector(data_dir, hooks, apps, history)
 }
 
 /// With the `collector` feature: the real WP-03 collector.
 #[cfg(feature = "collector")]
-fn default_collector(data_dir: &std::path::Path, hooks: crate::hooks_link::HooksLink) -> Box<dyn Collector> {
-    Box::new(crate::collector_link::RealCollector::new(data_dir.to_path_buf()).with_hooks(hooks))
+fn default_collector(data_dir: &std::path::Path, hooks: crate::hooks_link::HooksLink, apps: AgentApps, history: HistoryLink) -> Box<dyn Collector> {
+    Box::new(crate::collector_link::RealCollector::new(data_dir.to_path_buf()).with_hooks(hooks).with_apps(apps).with_history(history))
 }
 
 /// Without it: the fixture mock in development builds, nothing in release builds.
 #[cfg(not(feature = "collector"))]
-fn default_collector(_data_dir: &std::path::Path, _hooks: crate::hooks_link::HooksLink) -> Box<dyn Collector> {
+fn default_collector(_data_dir: &std::path::Path, _hooks: crate::hooks_link::HooksLink, _apps: AgentApps, _history: HistoryLink) -> Box<dyn Collector> {
     if cfg!(debug_assertions) && crate::opts::repo_fixtures().exists() {
         return Box::new(MockCollector::new(crate::opts::repo_fixtures(), MockMode::Cycle { period: Duration::from_secs(3) }));
     }
@@ -1117,6 +1236,12 @@ fn bh_hit_rects(window: WebviewWindow, core: CoreState<'_>, msg: serde_json::Val
     Ok(())
 }
 
+/// Whether the strip is shown now, for its page: messages sent before the page listens are lost.
+#[tauri::command]
+fn bh_strip_visible(core: CoreState<'_>) -> bool {
+    core.strip.lock().unwrap().shown
+}
+
 #[tauri::command]
 fn bh_visibility_ack(window: WebviewWindow, visible: bool) {
     log("visibility_ack", json!({ "label": window.label(), "visible": visible }));
@@ -1148,9 +1273,18 @@ fn bh_get_settings(core: CoreState<'_>) -> Settings {
 }
 
 #[tauri::command]
-fn bh_set_settings(core: CoreState<'_>, settings: serde_json::Value) -> Result<Settings, String> {
+fn bh_set_settings(core: CoreState<'_>, settings: serde_json::Value, base: Option<Settings>) -> Result<Settings, String> {
     let s: Settings = busyholm_contracts::from_value(settings).map_err(|e| e.to_string())?;
-    core.inner().update_settings(s)
+    core.inner().update_settings(|store| match base {
+        Some(base) => store.set_from_page(&base, s),
+        None => store.set(s),
+    })
+}
+
+/// How far the opt-in history import is: counts of files, never a name.
+#[tauri::command]
+fn bh_history(core: CoreState<'_>) -> crate::history_link::State {
+    core.history.state()
 }
 
 #[tauri::command]
@@ -1167,10 +1301,28 @@ fn bh_close(window: WebviewWindow, core: CoreState<'_>) {
             let _ = c.app.run_on_main_thread(move || c2.close_ambient());
         }
         "strip" => {}
+        // Not at once: Tauri puts this in the queue of the event loop, so the page's own command has ended by then.
         _ => {
             let _ = window.destroy();
         }
     }
+}
+
+/// Agent id to the name of the app it runs in, for the agents that can be reached.
+#[tauri::command]
+fn bh_agent_apps(core: CoreState<'_>) -> std::collections::HashMap<String, String> {
+    core.apps.names()
+}
+
+/// Brings the app forward that an agent runs in. False when that is not known or the app has quit.
+#[tauri::command]
+fn bh_go_to_agent(window: WebviewWindow, core: CoreState<'_>, agent: String) -> bool {
+    let found = core.go_to_agent(&agent);
+    // The strip has no room to say so; the details window lists who waits.
+    if !found && window.label() == "strip" {
+        core.inner().open_surface("details");
+    }
+    found
 }
 
 const PAGE_EVENTS: &[&str] = &["resident_click", "card_open", "card_close", "ambient_input"];
@@ -1227,13 +1379,13 @@ pub fn run() {
                     if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
                         let c = core(app);
                         let c2 = c.clone();
-                        let _ = c.app.run_on_main_thread(move || c2.toggle_ambient());
+                        c.on_main(move || c2.toggle_ambient());
                     }
                 })
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            bh_get_snapshot, bh_get_world_inputs, bh_hit_rects, bh_visibility_ack, bh_renderer_stats, bh_ambient_exit, bh_get_settings, bh_set_settings, bh_open, bh_close, bh_page_event,
+            bh_get_snapshot, bh_get_world_inputs, bh_hit_rects, bh_strip_visible, bh_visibility_ack, bh_renderer_stats, bh_ambient_exit, bh_get_settings, bh_set_settings, bh_history, bh_open, bh_close, bh_page_event, bh_agent_apps, bh_go_to_agent,
             wp11_glue::bh_connect_status, wp11_glue::bh_connect_preview, wp11_glue::bh_disconnect_preview, wp11_glue::bh_connect_apply, wp11_glue::bh_delete_everything, wp11_glue::bh_onboarding, wp11_glue::bh_third_party_notices
         ])
         .setup(move |app| {
@@ -1259,6 +1411,13 @@ pub fn run() {
                 world: Mutex::new(crate::world_inputs::Tracker::new(data_dir.clone())),
                 world_gen: AtomicU64::new(0),
                 watch_registered: AtomicBool::new(false),
+                apps: AgentApps::new(),
+                history: HistoryLink::new({
+                    let app = h.clone();
+                    move |state| history_changed(&app, state)
+                }),
+                #[cfg(windows)]
+                later: Mutex::new(main_thread_queue(&h)),
             });
             app.manage(core.clone());
 
@@ -1279,13 +1438,18 @@ pub fn run() {
             core.start_idle_trigger();
             core.start_world_file_watch();
 
-            let hub = Hub::start(pick_collector(&opts, &core.data_dir, hooks.clone()), Arc::new(TauriOutlet { app: h.clone() }), HubConfig::default());
+            let hub = Hub::start(pick_collector(&opts, &core.data_dir, hooks.clone(), core.apps.clone(), core.history.clone()), Arc::new(TauriOutlet { app: h.clone() }), HubConfig::default());
             *core.hub.lock().unwrap() = Some(hub);
+            core.history.want(core.settings().privacy.history_backfill);
 
             match platform::strip_support() {
                 StripSupport::Supported => {
-                    if let Err(e) = core.create_strip() {
-                        log("strip_error", json!({ "error": e }));
+                    // A strip that is switched off is not made at all until it is switched on.
+                    if !core.settings().strip.enabled {
+                        core.strip.lock().unwrap().hidden.insert(Hide::Disabled);
+                        log("strip_off", json!({}));
+                    } else {
+                        core.create_strip_or_say();
                     }
                     core.start_poller();
                     // SPEC 6.5 backstop: re-check displays and fullscreen every 5 s, in case an OS
@@ -1293,8 +1457,12 @@ pub fn run() {
                     let c = core.clone();
                     std::thread::Builder::new().name("bh-backstop".into()).spawn(move || loop {
                         std::thread::sleep(Duration::from_secs(5));
+                        if c.app.get_webview_window("strip").is_none() && !c.settings().strip.enabled {
+                            continue;
+                        }
                         let ms = monitors(&c.app);
-                        if sig(&ms) != c.strip.lock().unwrap().monitors_sig {
+                        // On Windows it also looks whether the strip still stands where we put it (`moved_away`).
+                        if OS == Os::Windows || sig(&ms) != c.strip.lock().unwrap().monitors_sig {
                             let c2 = c.clone();
                             let _ = c.app.run_on_main_thread(move || c2.relayout(false));
                         }

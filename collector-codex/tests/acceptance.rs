@@ -500,3 +500,42 @@ fn a_forked_rollout_stays_its_own_session_after_the_copied_header() {
     let turn=decode(&mut adapter,&mut stream,&envelope("event_msg",json!({"type":"task_started"}),NOW));
     assert_eq!(turn[0].instance,fork[0].instance,"the turn belongs to the fork");
 }
+
+#[test]
+fn startup_keeps_a_partial_session_header_larger_than_the_backfill_window() {
+    let scratch = Scratch::new();
+    let path = scratch.file();
+    let header = envelope("session_meta", json!({"id":SID, "source":"cli", "instructions":"x".repeat(80_000)}), NOW);
+    let split = 70_000;
+    fs::write(&path, &header[..split]).unwrap();
+    fs::File::options().write(true).open(&path).unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_millis(NOW)).unwrap();
+    let mut adapter = CodexAdapter::watch(&scratch.0).unwrap();
+    assert!(adapter.rebuild(&ctx()).unwrap().is_empty());
+    append(&path, &[header[split..].to_vec(), event("task_started", NOW)]);
+    let start = Instant::now();
+    let mut seen = Vec::new();
+    while start.elapsed() < Duration::from_secs(5) && seen.is_empty() {
+        seen.extend(adapter.poll(&ctx()).unwrap());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(seen.iter().map(|e| e.kind).collect::<Vec<_>>(), [EventKind::SessionStart, EventKind::TurnStart]);
+    assert_eq!(adapter.diagnostics().malformed_records, 0);
+}
+
+#[test]
+fn startup_reads_a_complete_record_at_the_backfill_boundary() {
+    let scratch = Scratch::new();
+    let path = scratch.file();
+    let start = event("task_started", NOW);
+    let context = |n| envelope("turn_context", json!({"pad":"x".repeat(n)}), NOW);
+    // The last 64 KiB begin exactly at the first byte of the open turn.
+    let padding = 65_536 - start.len() - context(0).len() - 2;
+    append(&path, &[meta(SID), context(100), start, context(padding)]);
+    fs::File::options().write(true).open(&path).unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_millis(NOW)).unwrap();
+    let mut adapter = CodexAdapter::watch(&scratch.0).unwrap();
+    let seen = adapter.rebuild(&ctx()).unwrap();
+    assert_eq!(seen.iter().map(|e| e.kind).collect::<Vec<_>>(), [EventKind::SessionStart, EventKind::TurnStart]);
+    assert!(adapter.poll(&ctx()).unwrap().is_empty());
+}

@@ -1,6 +1,6 @@
 use std::{io,path::{Path,PathBuf},sync::Arc,time::Duration};
 use busyholm_contracts::{Ledger,Validate,pending_alerts::PendingAlerts};
-use crate::{CoverageFile,AdapterContext,AdapterRouter,Clock,Collector,CollectorInput,CollectorOutput,EventBus,HookMapper,IdentityHasher,Receiver,ReceiverCredentials,private_io,
+use crate::{CoverageFile,AdapterContext,AdapterRouter,Clock,Collector,CollectorInput,CollectorOutput,EventBus,HookMapper,IdentityHasher,Receiver,ReceiverCredentials,private_io,origin::OriginSink,
     ledger::{Calendar,LocalCalendar}};
 
 pub struct ServiceConfig {
@@ -13,9 +13,11 @@ pub struct ServiceConfig {
     pub poll_ms:u64,
     /// When the computer started, if known (`booted_at`): no agent that waited before that still runs.
     pub booted_at:Option<u64>,
+    /// Hears which app each accepted hook came from (`origin`). Never stored.
+    pub origins:Option<OriginSink>,
 }
 impl ServiceConfig {
-    pub fn new(data_dir:PathBuf)->Self {Self{data_dir,seed:0,router:None,poll_ms:1000,booted_at:None}}
+    pub fn new(data_dir:PathBuf)->Self {Self{data_dir,seed:0,router:None,poll_ms:1000,booted_at:None,origins:None}}
 }
 
 /// The adapter context the service uses: the shared clock plus the per-install salt stored in the data folder.
@@ -85,7 +87,7 @@ pub fn run_service(
     private_io::remove_stale_temp_files(&config.data_dir.join("backups"));
     let keys=ReceiverCredentials::load_or_create(&config.data_dir)?;
     let _salt=private_io::load_salt(&config.data_dir)?;
-    let receiver=Receiver::start(&config.data_dir.join("runtime.json"),keys,mapper,bus.sender())?;
+    let receiver=Receiver::start_with_origins(&config.data_dir.join("runtime.json"),keys,mapper,bus.sender(),config.origins.clone())?;
     let mut core=Collector::new(clock.clone(),config.seed);
     let mut failing=false;
     let ledger_path=config.data_dir.join("ledger.json");
@@ -145,16 +147,19 @@ pub fn run_service(
             wait=wait.min(period.saturating_sub(now.saturating_sub(polled)));
         }
         let input=bus.receiver.recv_timeout(Duration::from_millis(wait.max(1)));
+        // Saved at once and in one piece, not with the next flush.
+        let history=matches!(input,Ok(CollectorInput::History(_)));
         let outputs=match input {
             Ok(CollectorInput::Event(e))=>core.ingest(e).unwrap_or_default(),
             Ok(CollectorInput::Rebuild(events))=>core.rebuild(events).unwrap_or_default(),
             Ok(CollectorInput::Hooks{tool,status})=>{core.set_hooks(tool,status);core.tick()},
+            Ok(CollectorInput::History(days))=>{core.import_history(days);Vec::new()},
             Ok(CollectorInput::Wake)=>{woken=true;Vec::new()},
             Ok(CollectorInput::ShutdownWithoutFlush)=>{flush_on_exit=false;break;},
             Ok(CollectorInput::Shutdown)|Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>break,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>core.tick(),
         };
-        let changed=!outputs.is_empty();
+        let changed=!outputs.is_empty()||history;
         if let Some(router)=&config.router {
             let since=clock.monotonic_ms().saturating_sub(polled);
             if since>=config.poll_ms||(woken&&since>=WAKE_MIN_MS) {let _=router.poll(&sender);polled=clock.monotonic_ms();woken=false;}

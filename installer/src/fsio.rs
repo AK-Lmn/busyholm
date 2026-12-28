@@ -41,6 +41,22 @@ pub fn mode_of(_path: &Path) -> Option<u32> {
     None
 }
 
+/// Windows refuses to replace or remove a file that another program has open, and a program that runs: a hook runs for
+/// at most a second, a virus scanner looks for less. So it is tried again for a little longer than that. That program may
+/// save in the meantime: `check` runs right before every attempt, and its refusal ends them.
+pub(crate) fn patient(path: &Path, check: impl Fn() -> Result<(), InstallError>, op: impl Fn() -> std::io::Result<()>) -> Result<(), InstallError> {
+    let attempt = || check().and_then(|_| op().map_err(|e| io(path, e)));
+    #[cfg(windows)]
+    for _ in 0..30 {
+        match attempt() {
+            // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION
+            Err(InstallError::Io { source, .. }) if matches!(source.raw_os_error(), Some(5 | 32)) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            r => return r,
+        }
+    }
+    attempt()
+}
+
 fn temp_sibling(path: &Path) -> PathBuf {
     let mut rnd = [0u8; 6];
     let _ = getrandom::getrandom(&mut rnd);
@@ -51,6 +67,15 @@ fn temp_sibling(path: &Path) -> PathBuf {
 
 /// Write `bytes` to `path` through a temp file in the same folder and a rename. `mode` is applied on unix.
 pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<(), InstallError> {
+    write_atomic_checked(path, bytes, mode, || Ok(()))
+}
+
+pub(crate) fn write_atomic_checked(
+    path: &Path,
+    bytes: &[u8],
+    mode: u32,
+    check: impl Fn() -> Result<(), InstallError>,
+) -> Result<(), InstallError> {
     let tmp = temp_sibling(path);
     let result = (|| -> std::io::Result<()> {
         let mut opts = fs::OpenOptions::new();
@@ -72,13 +97,14 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<(), InstallE
         }
         #[cfg(not(unix))]
         let _ = mode;
-        fs::rename(&tmp, path)
-    })();
-    if let Err(e) = result {
+        Ok(())
+    })()
+    .map_err(|e| io(path, e))
+    .and_then(|_| patient(path, check, || fs::rename(&tmp, path)));
+    if result.is_err() {
         let _ = fs::remove_file(&tmp);
-        return Err(io(path, e));
     }
-    Ok(())
+    result
 }
 
 pub fn ensure_dir(path: &Path) -> Result<(), InstallError> {
@@ -93,11 +119,14 @@ pub fn ensure_dir(path: &Path) -> Result<(), InstallError> {
 }
 
 pub fn remove_file(path: &Path) -> Result<(), InstallError> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
+    remove_file_checked(path, || Ok(()))
+}
+
+pub(crate) fn remove_file_checked(path: &Path, check: impl Fn() -> Result<(), InstallError>) -> Result<(), InstallError> {
+    patient(path, check, || match fs::remove_file(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(io(path, e)),
-    }
+        r => r,
+    })
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
