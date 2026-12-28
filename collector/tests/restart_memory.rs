@@ -237,3 +237,20 @@ fn a_late_result_of_the_turn_before_does_not_hide_the_real_end_after_a_restart()
         }
     }
 }
+
+/// A helper's record names the helper's turn. The main session that is listed because of it has no known turn yet, so
+/// its own failure shows, live and after a restart.
+#[test]
+fn a_main_session_does_not_take_over_the_turn_of_its_helper() {
+    for restart in [false,true] {
+        let clock=Arc::new(FakeClock::new(BASE+1000));
+        let mut c=Collector::new(clock.clone(),1);
+        let mut helper=codex_log("tool_end",2,Some(201),BASE+1000);
+        helper.parent=Some(hex(1));
+        if restart {c.rebuild(vec![helper]).unwrap();} else {c.ingest(helper).unwrap();}
+        clock.advance(3000); // past the Starting reveal
+        c.ingest(codex_log("error",1,Some(101),clock.now_ms())).unwrap();
+        let main=c.snapshot().agents.into_iter().find(|a|a.id==hex(1)).unwrap();
+        assert_eq!(main.state,AgentState::Error,"the failure was compared with the turn of the helper (restart: {restart})");
+    }
+}

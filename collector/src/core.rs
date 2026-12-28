@@ -230,6 +230,8 @@ impl Collector {
         if self.instances.contains_key(parent)||self.ended.contains_key(parent) {return Ok(());}
         if self.instances.len()+usize::from(!self.instances.contains_key(&e.instance))>=MAX_INSTANCES {return Ok(());}
         let mut p=e.clone();p.instance=parent.clone();p.parent=None;p.kind=E::Heartbeat;p.request_id=None;
+        // The turn is the helper's own, not one of the main session.
+        p.turn_id=None;
         self.ensure(&p,wall,mono,true)
     }
     /// A child first seen through its own hooks (Codex sends them before its rollout names the parent) was created as
