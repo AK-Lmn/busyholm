@@ -1,0 +1,89 @@
+// Invented rollout records following Codex 0.180.0 TurnCompleteEvent and ErrorEvent.
+use std::sync::Arc;
+use collector::{Adapter, AdapterContext, Collector, FakeClock, IdentityHasher};
+use collector::contracts::snapshot::AgentState;
+use collector_codex::{CodexAdapter, RolloutStream};
+use serde_json::{json, Value};
+
+fn complete(turn: &str, info: Value) -> Value {
+    json!({"type":"task_complete","root_turn_id":turn,"turn_id":turn,"last_agent_message":null,
+        "error":{"message":"invented private error","codex_error_info":info},
+        "started_at":1791806400,"completed_at":1791806401,"duration_ms":1000})
+}
+
+struct Run { ctx: AdapterContext, core: Collector, adapter: CodexAdapter, stream: RolloutStream }
+
+impl Run {
+    fn new() -> Self {
+        let clock = Arc::new(FakeClock::new(1_791_806_401_000));
+        let ctx = AdapterContext { clock: clock.clone(), identities: IdentityHasher::new(collector::private_io::random().unwrap()) };
+        let mut run = Self { ctx, core: Collector::new(clock, 1), adapter: CodexAdapter::new(), stream: RolloutStream::default() };
+        run.line("session_meta", json!({"id":"main","source":"cli"}));
+        run
+    }
+    fn line(&mut self, kind: &str, payload: Value) {
+        let line = json!({"timestamp":"2026-10-12T12:00:01.000Z","type":kind,"payload":payload});
+        for e in self.adapter.decode_record(&mut self.stream, &serde_json::to_vec(&line).unwrap(), &self.ctx).unwrap() {
+            assert!(!serde_json::to_string(&e).unwrap().contains("invented private error"));
+            self.core.ingest(e).unwrap();
+        }
+    }
+    fn prompt(&mut self, turn: &str) {
+        let hook = json!({"hook_event_name":"UserPromptSubmit","turn_id":turn,"session_id":"main",
+            "transcript_path":null,"cwd":"/invented","model":"example","permission_mode":"default","prompt":"hello"});
+        for e in self.adapter.map_hook(&serde_json::to_vec(&hook).unwrap(), &self.ctx).unwrap() { self.core.ingest(e).unwrap(); }
+    }
+}
+
+#[test]
+fn failed_completion_is_an_error_even_just_after_the_prompt_hook() {
+    let mut run = Run::new();
+    run.prompt("t1");
+    run.line("event_msg", complete("t1", json!("unauthorized")));
+    assert_eq!(run.core.snapshot().agents[0].state, AgentState::Error);
+}
+
+#[test]
+fn failed_completion_does_not_earn_a_finished_turn() {
+    let mut run = Run::new();
+    run.line("event_msg", json!({"type":"task_started","turn_id":"t1"}));
+    run.line("event_msg", complete("t1", json!({"response_stream_disconnected":{"http_status_code":502}})));
+    assert_eq!(run.core.snapshot().agents[0].state, AgentState::Error);
+    assert!(run.core.ledger().days.values().flat_map(|day| day.values()).all(|counts| counts.turns == 0));
+}
+
+#[test]
+fn a_copied_failure_cannot_end_a_new_permission_or_a_retry() {
+    let mut run = Run::new();
+    run.prompt("t1");
+    run.line("event_msg", complete("t1", Value::Null));
+    run.prompt("t2");
+    let hook = json!({"hook_event_name":"PermissionRequest","session_id":"main","turn_id":"t2",
+        "cwd":"/invented","model":"example","permission_mode":"default","transcript_path":null,
+        "tool_name":"Bash","tool_input":{"command":"echo hello"}});
+    for e in run.adapter.map_hook(&serde_json::to_vec(&hook).unwrap(), &run.ctx).unwrap() { run.core.ingest(e).unwrap(); }
+    for id in ["t1", "other"] {
+        run.line("event_msg", complete(id, json!("server_overloaded")));
+        assert!(run.adapter.waiting());
+        assert_eq!(run.core.snapshot().agents[0].state, AgentState::NeedsYou);
+    }
+    run.line("event_msg", complete("t2", json!("future_error")));
+    assert!(!run.adapter.waiting());
+    assert_eq!(run.core.snapshot().agents[0].state, AgentState::Error);
+}
+
+#[test]
+fn import_closes_failed_work_but_keeps_old_and_successful_completions() {
+    use collector::history::{number, Kind};
+    use collector_codex::{history, HistoryLine};
+    let record = |payload: Value| {
+        let line = json!({"timestamp":"2026-10-12T12:00:01.000Z","type":"event_msg","payload":payload});
+        let Some(HistoryLine::Record(record)) = history(&serde_json::to_vec(&line).unwrap()) else { panic!("missing record") };
+        record.kind
+    };
+    assert_eq!(record(complete("t1", json!("unauthorized"))), Kind::Failed);
+    for payload in [json!({"type":"task_complete","turn_id":"t2","last_agent_message":null}),
+                    json!({"type":"task_complete","turn_id":"t2","last_agent_message":null,"error":null})] {
+        assert_eq!(record(payload), Kind::End(number("t2")));
+    }
+}
