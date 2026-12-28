@@ -135,11 +135,10 @@ Checked by reading all of it and by tests (`receiver_privacy.rs`, `receiver_hard
    on macOS). The pid and that start are read together, so a reused number does not keep a crashed session; a shift
    shaped like a time-zone change is still the same process, and when the date is written in another language only the
    time of day is compared. On Linux and Windows that format is unverified and a
-   mismatch would end every live session, so there no snapshot is supplied and processes count as alive, as before. Still open: Codex has no session to process link (a
-   killed Codex keeps its alert until answered or ended by the user); a session killed while Busyholm was not running
-   is a startup "crash leftover" in collector-claude's registry tracker, which emits nothing for it, so its restored
-   alert stays (collector-claude should end it); the scanner costs about 0.15% of one core when it runs every 5 s (section 7); it is skipped while no Claude
-   session is registered.
+   mismatch would end every live session, so there no snapshot is supplied and processes count as alive, as before.
+   Codex has no session to process link: its waiting threads end when a Codex process was seen while they waited and
+   none is left (`sidecar/tests/gone_agents.rs`), so a killed Codex keeps its alert while another one runs. The scanner
+   costs about 0.15% of one core when it runs every 5 s (section 7); it is skipped while no Claude session is registered.
 3. **OpenCode and Antigravity adapters** are not registered in `sidecar::build_router` (v0.1 slice is Claude and Codex).
 4. **Hooks status and coverage** (INT-1, done in the collector): coverage is derived inside the service, so nothing has to call
    `set_coverage` any more. A hook event that arrives through the shim, receiver and router verifies its connector (and it
