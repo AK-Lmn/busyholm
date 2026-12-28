@@ -98,9 +98,6 @@ pub struct Collector {
     clock:Arc<dyn Clock>, instances:BTreeMap<String,Instance>, connectors:BTreeMap<(Tool,String),ToolStatus>,
     usage:UsageStore, ledger:LedgerStore, ordinals:BTreeMap<Tool,u16>,
     completed:BTreeMap<(String,String,String),u64>, answered:BTreeMap<(String,String,String),u64>,
-    /// Turn keys whose completion came only from a hook (a Stop that another hook may have blocked).
-    /// A same-turn rollout failure supersedes these; a log-derived completion is authoritative.
-    hook_completed:BTreeSet<(String,String,String)>,
     /// Instances whose end is known. A late event of a child must not put a finished parent back as a placeholder.
     ended:BTreeMap<String,u64>,
     last_accounted:u64,last_wall:u64,last_snapshot:Option<u64>,dirty:bool,quick:u32,invalid:u64,rejected:u64,
@@ -117,7 +114,7 @@ impl Collector {
     pub fn new(clock:Arc<dyn Clock>,seed:u32)->Self {Self::with_calendar(clock,seed,Arc::new(LocalCalendar))}
     pub fn with_calendar(clock:Arc<dyn Clock>,seed:u32,calendar:Arc<dyn Calendar>)->Self {
         let now=clock.now_ms(); let mono=clock.monotonic_ms();
-        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),hook_completed:BTreeSet::new(),ended:BTreeMap::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new()}
+        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),ended:BTreeMap::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new()}
     }
     fn validate(&mut self,e:&AgentEvent)->Result<(),CoreError> {
         if e.validate().is_err() || e.parent.as_ref()==Some(&e.instance)
@@ -307,7 +304,6 @@ impl Collector {
         // Bounded privacy-safe dedup memory, retained for a full day.
         self.completed.retain(|_,t|now.saturating_sub(*t)<86400000);
         self.answered.retain(|_,t|now.saturating_sub(*t)<86400000);
-        self.hook_completed.retain(|k|self.completed.contains_key(k));
         self.ended.retain(|_,t|now.saturating_sub(*t)<86400000);
         while self.ended.len()>4096 {let key=self.ended.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.ended.remove(&key);}
     }
@@ -355,9 +351,6 @@ impl Collector {
         let turn_key=e.turn_id.as_ref().map(|t|(e.root_id.clone(),e.instance.clone(),t.clone()));
         let codex_failure=e.agent==Tool::Codex&&e.source==EventSource::Log&&e.turn_id.is_some()&&matches!(e.kind,E::Error|E::LimitHit);
         if turn_key.as_ref().is_some_and(|k|self.completed.contains_key(k))&&matches!(e.kind,E::TurnStart|E::TurnEnd|E::TurnInterrupted) {self.rejected+=1;return Ok(self.emit(Vec::new()));}
-        // A codex failure on a turn completed by a log is a duplicate; only a hook-derived
-        // completion may be superseded (below, after the same-turn check).
-        if codex_failure&&turn_key.as_ref().is_some_and(|k|self.completed.contains_key(k)&&!self.hook_completed.contains(k)) {self.rejected+=1;return Ok(self.emit(Vec::new()));}
         let request_key=e.request_id.as_ref().map(|r|(e.root_id.clone(),e.instance.clone(),r.clone()));
         if request_key.as_ref().is_some_and(|k|self.answered.contains_key(k))&&matches!(e.kind,E::NeedsPermission|E::NeedsAnswer|E::Answered|E::ToolEnd) {self.rejected+=1;return Ok(self.emit(Vec::new()));}
         let mut moments=Vec::new();
@@ -385,10 +378,11 @@ impl Collector {
         let closes_alert=i.view.state==S::NeedsYou&&e.source==EventSource::Registry
             &&matches!(e.kind,E::Answered|E::TurnInterrupted)&&e.et.is_some_and(|at|at>i.alert_at);
         // Codex reports the terminal failure in the rollout, even immediately after a prompt
-        // hook. Only a matching turn may override fresh hooks. A copied older turn cannot.
+        // hook. Only a matching turn may override fresh hooks. A copied older turn cannot,
+        // and neither can it turn a quiet newer YourTurn into Error.
         let same_turn=e.turn_id.is_some()&&e.turn_id==i.view.turn_id;
         if codex_failure&&i.view.turn_id.is_some()&&!same_turn
-            &&(i.turn_started.is_some()||i.view.state==S::NeedsYou) {
+            &&(i.turn_started.is_some()||matches!(i.view.state,S::NeedsYou|S::YourTurn)) {
             self.rejected+=1;return Ok(self.emit(moments));
         }
         if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!closes_alert&&!(codex_failure&&same_turn) {
@@ -396,14 +390,7 @@ impl Collector {
         }
         if codex_failure {
             if let Some(key)=turn_key.clone() {
-                // A same-turn rollout failure supersedes a hook-derived premature end (a Stop that
-                // another hook blocked): drop the provisional completion and take back the
-                // finished-turn credit it earned.
-                if same_turn&&self.hook_completed.remove(&key) {
-                    self.completed.remove(&key);
-                    let main=i.view.parent.is_none();
-                    self.ledger.uncount(e.agent,wall,if main{Counter::Turns}else{Counter::SubagentTurns});
-                }
+                // The failure shows at once; a finished-turn credit a Stop hook gave earlier stays.
                 self.completed.insert(key,mono);
             }
         }
@@ -448,10 +435,7 @@ impl Collector {
             i.state(S::Working,wall,mono,e.confidence);i.turn_started=Some(started);
             // Its real end comes with the same turn id as the stop that was blocked. When the hook of the prompt was
             // missing, only the request knows that id.
-            for t in [&i.view.turn_id,&e.turn_id].into_iter().flatten() {
-                let key=(e.root_id.clone(),e.instance.clone(),t.clone());
-                self.completed.remove(&key);self.hook_completed.remove(&key);
-            }
+            for t in [&i.view.turn_id,&e.turn_id].into_iter().flatten() {self.completed.remove(&(e.root_id.clone(),e.instance.clone(),t.clone()));}
         }
         // A tool that starts after the end of the turn: a Stop that another hook blocked. The state stays until there
         // is more, but a request that only a notification tells about (network access) is no late copy then.
@@ -511,10 +495,7 @@ impl Collector {
                     // The request this turn was waiting on is over with it; a late copy must not raise it again.
                     if i.view.state==S::NeedsYou {if let Some(r)=i.view.request_id.as_ref() {self.answered.insert((e.root_id.clone(),e.instance.clone(),r.clone()),mono);}}
                     if e.turn_id.is_some()&&i.view.turn_id.is_some()&&e.turn_id!=i.view.turn_id {self.rejected+=1;return Ok(self.emit(moments));}
-                    if let Some(key)=turn_key {
-                        self.completed.insert(key.clone(),mono);
-                        if matches!(e.source,EventSource::Hook|EventSource::Plugin) {self.hook_completed.insert(key);}
-                    }
+                    if let Some(key)=turn_key {self.completed.insert(key,mono);}
                     if e.kind==E::TurnEnd {let mut m=notice(M::TurnEnd,wall,Some(i));m.turn_ms=i.turn_started.map(|start|mono.saturating_sub(start).min(604800000) as u32);moments.push(m);self.ledger.count(e.agent,wall,if main{Counter::Turns}else{Counter::SubagentTurns});}
                     else if main{self.ledger.count(e.agent,wall,Counter::Interrupted);}
                     i.codex_open=false;i.registry_busy=false;i.turn_started=None;i.state(S::YourTurn,wall,mono,e.confidence);
@@ -532,7 +513,7 @@ impl Collector {
             E::ProcessDown|E::UsageSample=>{}
         }
         self.dirty=true;
-        while self.completed.len()>4096 {let key=self.completed.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.completed.remove(&key);self.hook_completed.remove(&key);}
+        while self.completed.len()>4096 {let key=self.completed.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.completed.remove(&key);}
         while self.answered.len()>4096 {let key=self.answered.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.answered.remove(&key);}
         Ok(self.emit(moments))
     }

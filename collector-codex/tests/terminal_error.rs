@@ -109,8 +109,9 @@ fn explicit_usage_limits_stay_limited_and_stream_retries_are_not_terminal() {
 
 /// A Stop hook is not authoritative: another hook can block it and Codex continues the same turn
 /// (codex-rs/core/src/session/turn.rs). When the rollout then records a terminal failure for that
-/// turn, the failure must supersede the hook-derived end and the turn must not count as finished
-/// (review F1).
+/// turn, the failure shows at once as Error. The finished-turn credit the Stop hook gave earlier
+/// simply stays; the state, not the ledger, carries the correction (review: the uncount targeted
+/// the wrong day across midnight and did not survive a restart).
 #[test]
 fn a_same_turn_failure_supersedes_a_stop_hook_end() {
     let mut run = Run::new();
@@ -124,8 +125,32 @@ fn a_same_turn_failure_supersedes_a_stop_hook_end() {
     // The rollout records the terminal failure for the same turn.
     run.line("event_msg", complete("t1", json!("unauthorized")));
     assert_eq!(run.state(), AgentState::Error);
-    // The premature finished-turn credit from the Stop hook is taken back.
-    assert!(run.core.ledger().days.values().flat_map(|day| day.values()).all(|counts| counts.turns == 0));
+    // The finished-turn credit the Stop hook gave earlier stays; the state shows the failure.
+    assert!(run.core.ledger().days.values().flat_map(|day| day.values()).any(|counts| counts.turns == 1));
+    // The same failure twice still counts one error.
+    run.line("event_msg", complete("t1", json!("unauthorized")));
+    assert_eq!(run.state(), AgentState::Error);
+    assert!(run.core.ledger().days.values().flat_map(|day| day.values()).all(|counts| counts.errors <= 1));
+}
+
+/// An older or copied rollout with another turn id must not turn a quiet newer YourTurn into Error
+/// (review: the mismatched-failure guard only protected active or waiting work, not a quiet turn).
+#[test]
+fn a_mismatched_failure_does_not_turn_a_quiet_your_turn_into_error() {
+    let mut run = Run::new();
+    run.prompt("t1");
+    run.clock.advance(3_000);
+    run.hook("Stop", json!({"turn_id":"t1"}));
+    assert_eq!(run.state(), AgentState::YourTurn);
+    // A new turn starts and ends quietly.
+    run.prompt("t2");
+    run.clock.advance(3_000);
+    run.hook("Stop", json!({"turn_id":"t2"}));
+    assert_eq!(run.state(), AgentState::YourTurn);
+    // A copied failure from the older turn t1 arrives. It must not turn the quiet t2 into Error.
+    run.line("event_msg", complete("t1", json!("server_overloaded")));
+    assert_eq!(run.state(), AgentState::YourTurn,
+        "a mismatched older failure turned a quiet newer YourTurn into Error");
 }
 
 #[test]
