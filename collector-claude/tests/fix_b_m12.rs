@@ -144,6 +144,26 @@ fn a_long_history_is_looked_at_in_turns_and_a_session_that_goes_on_is_still_foun
 }
 
 #[test]
+fn an_old_session_that_goes_on_loses_nothing_while_it_waits_for_its_turn() {
+    let scratch = Scratch::new("old-waits");
+    let paths: Vec<_> = (0..3 * OLD_PER_PASS).map(|n| {
+        let path = scratch.join(&format!("projects/synthetic/old-{n:04}.jsonl"));
+        std::fs::write(&path, "bad-old\n".repeat(20_000)).unwrap();
+        modified(&path, NOW - 2 * ACTIVE_MS);
+        path
+    }).collect();
+    let mut core = ClaudeCore::new(ClaudeConfig { root: scratch.path().into() }, Fsx::real());
+    core.poll(NOW, &test_id);
+    // 300 KB in the first seconds, much more than the usual 64 KiB at the end.
+    let line = format!("{}\n", "x".repeat(9_999));
+    append(&paths[2 * OLD_PER_PASS + 7], line.repeat(30).as_bytes(), NOW + 1_000);
+    for pass in 1..=3 {
+        core.poll(NOW + pass * DISCOVERY_MS, &test_id);
+    }
+    assert_eq!(core.stats.bad_lines, 30, "every new line once, and nothing from before");
+}
+
+#[test]
 fn with_a_very_long_history_one_round_still_takes_a_minute_at_most() {
     let scratch = Scratch::new("old-many");
     let rounds = (LIST_MS / DISCOVERY_MS) as usize;

@@ -41,6 +41,8 @@ pub const MAX_RESUME_TAILS: usize = 128;
 /// session are looked at in every pass. With a very long history one pass takes more, so that a round never lasts longer
 /// than `LIST_MS`.
 pub const OLD_PER_PASS: usize = 256;
+/// What an old transcript gained while it waited for its turn is read from there on, up to this much.
+const MAX_BACKFILL_BYTES: u64 = 16 << 20;
 /// The folders are listed again when one of them has changed, and this often in any case.
 pub const LIST_MS: u64 = 60_000;
 const SETTLED_MS: u64 = 10_000;
@@ -84,6 +86,8 @@ struct Directory {
 
 struct TailEntry {
     state: TailState,
+    /// How much of the end the first read takes.
+    backfill: u64,
     role: FileRole,
     reader: TranscriptReader,
 }
@@ -164,8 +168,8 @@ pub struct ClaudeCore {
     // Wall time for the event and monotonic time for the grace period.
     left_busy: HashMap<InstanceId, (u64, u64)>,
     last_discovery_mono: Option<u64>,
-    /// Transcripts found unchanged for `ACTIVE_MS`, and where among them the next pass goes on.
-    old: HashSet<PathBuf>,
+    /// Transcripts found unchanged for `ACTIVE_MS` with their length then, and where among them the next pass goes on.
+    old: HashMap<PathBuf, u64>,
     old_from: usize,
     listing: Listing,
     procs: Option<Vec<ProcInfo>>,
@@ -187,7 +191,7 @@ impl ClaudeCore {
             resume: VecDeque::new(),
             left_busy: HashMap::new(),
             last_discovery_mono: None,
-            old: HashSet::new(),
+            old: HashMap::new(),
             old_from: 0,
             listing: Listing::default(),
             procs: None,
@@ -330,7 +334,7 @@ impl ClaudeCore {
         if !listing.holds(&self.fsx, mono_ms) {
             listing = Listing::new(&self.fsx, &self.cfg.root, now_ms, mono_ms);
             let present: HashSet<&PathBuf> = listing.found.iter().map(|(path, _)| path).collect();
-            self.old.retain(|path| present.contains(path));
+            self.old.retain(|path, _| present.contains(path));
             self.tails.retain(|path, _| present.contains(path));
             self.resume.retain(|(path, _)| present.contains(path));
         }
@@ -339,7 +343,7 @@ impl ClaudeCore {
         let turn = self.old_from..self.old_from + per_pass;
         let mut old = 0;
         let look: Vec<&(PathBuf, FileRole)> = listing.found.iter().filter(|(path, _)| {
-            let at_once = !self.old.contains(path) || resumable.contains(path)
+            let at_once = !self.old.contains_key(path) || resumable.contains(path)
                 || registered.iter().any(|e| path.file_stem().is_some_and(|stem| stem == e.session_id.as_str()));
             old += usize::from(!at_once);
             at_once || turn.contains(&(old - 1))
@@ -352,7 +356,7 @@ impl ClaudeCore {
                 continue;
             };
             if now_ms.saturating_sub(meta.mtime_ms) > ACTIVE_MS {
-                self.old.insert(path.clone());
+                self.old.insert(path.clone(), meta.len);
                 if let Some(entry) = self.tails.remove(path) {
                     self.resume.push_back((path.clone(), entry));
                     if self.resume.len() > MAX_RESUME_TAILS {
@@ -361,12 +365,13 @@ impl ClaudeCore {
                 }
                 continue;
             }
-            self.old.remove(path);
+            let len_before = self.old.remove(path);
             if !self.tails.contains_key(path) {
                 let saved = self.resume.iter().position(|(p, _)| p == path)
                     .and_then(|i| self.resume.remove(i)).map(|(_, entry)| entry);
                 let entry = saved.unwrap_or_else(|| TailEntry {
                     state: TailState::default(), role: role.clone(), reader: TranscriptReader::new(),
+                    backfill: len_before.map_or(0, |len| meta.len.saturating_sub(len)).clamp(BACKFILL_BYTES, MAX_BACKFILL_BYTES),
                 });
                 self.tails.insert(path.clone(), entry);
             }
@@ -447,7 +452,7 @@ impl ClaudeCore {
             let reader = &mut entry.reader;
             let bad_before = reader.stats.bad_lines;
             let role = entry.role.clone();
-            match tail_step(&self.fsx, &path, &mut entry.state, Start::Tail(BACKFILL_BYTES), &mut |line| {
+            match tail_step(&self.fsx, &path, &mut entry.state, Start::Tail(entry.backfill), &mut |line| {
                 events.extend(reader.on_line(line, &role, &env));
             }) {
                 Ok(o) => {
