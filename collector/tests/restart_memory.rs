@@ -40,6 +40,7 @@ fn restart_rebuild_remembers_a_failure_so_a_live_copy_cannot_count_it_again() {
         codex_log("error",1,Some(101),BASE+2000),
     ];
     for e in &events {live.ingest(e.clone()).unwrap();}
+    clock.advance(3000); // past the Starting reveal
     assert_eq!(state(&live),AgentState::Error);
     assert_eq!(errors(&live),1);
     // Ten quiet minutes: the Error fades to Idle.
@@ -48,6 +49,7 @@ fn restart_rebuild_remembers_a_failure_so_a_live_copy_cannot_count_it_again() {
     // Restart: a fresh collector rebuilds from the same events.
     let mut restarted=Collector::new(clock.clone(),1);
     restarted.rebuild(events).unwrap();
+    clock.advance(3000); // past the Starting reveal
     clock.advance(601_000);restarted.tick();
     assert_eq!(state(&restarted),AgentState::Idle,"after rebuild and fade");
     // A copied failure of the same turn arrives read as live. It must not repaint or count again.
@@ -72,11 +74,13 @@ fn copied_failure_after_a_restart_rebuild_cannot_repaint_the_current_turn() {
         codex_hook("turn_start",1,Some(102),BASE+3000),
     ];
     for e in &events {live.ingest(e.clone()).unwrap();}
+    clock.advance(3000); // past the Starting reveal
     assert_eq!(state(&live),AgentState::Working);
     assert_eq!(turn_id(&live),Some(hex(102)));
     // Restart: a fresh collector rebuilds from the same events.
     let mut restarted=Collector::new(clock.clone(),1);
     restarted.rebuild(events).unwrap();
+    clock.advance(3000); // past the Starting reveal
     // The rebuilt view must know the current turn is t2, not t1 or None.
     assert_eq!(turn_id(&restarted),Some(hex(102)),"rebuild did not advance the current turn id");
     // A copied failure from the older turn t1 arrives. The mismatched-turn guard must reject it.
@@ -98,6 +102,7 @@ fn a_real_failure_of_the_current_turn_is_shown_after_a_restart() {
     ];
     let mut restarted=Collector::new(clock.clone(),1);
     restarted.rebuild(events).unwrap();
+    clock.advance(3000); // past the Starting reveal
     assert_eq!(state(&restarted),AgentState::Working);
     // A real failure of the CURRENT turn t2 arrives. It must show as Error.
     let failure=codex_log("error",1,Some(102),clock.now_ms());
@@ -118,12 +123,14 @@ fn a_replayed_failure_after_restart_and_fade_is_still_one_error() {
     // First runtime: the failure shows and counts once.
     let mut first=Collector::new(clock.clone(),1);
     for e in &events {first.ingest(e.clone()).unwrap();}
+    clock.advance(3000); // past the Starting reveal
     assert_eq!(errors(&first),1);
     clock.advance(601_000);first.tick();
     assert_eq!(state(&first),AgentState::Idle);
     // Restart: rebuild from the same events, let the rebuilt Error fade, then replay the failure.
     let mut second=Collector::new(clock.clone(),1);
     second.rebuild(events).unwrap();
+    clock.advance(3000); // past the Starting reveal
     clock.advance(601_000);second.tick();
     assert_eq!(state(&second),AgentState::Idle);
     let replay=codex_log("error",1,Some(101),clock.now_ms());
@@ -143,6 +150,7 @@ fn a_stop_hook_end_does_not_block_the_first_real_failure_after_a_restart() {
     ];
     let mut restarted=Collector::new(clock.clone(),1);
     restarted.rebuild(events).unwrap();
+    clock.advance(3000); // past the Starting reveal
     assert_eq!(state(&restarted),AgentState::YourTurn);
     // The rollout records a terminal failure for the same turn. It must supersede the Stop end.
     let failure=codex_log("error",1,Some(101),clock.now_ms());
@@ -193,9 +201,10 @@ fn random_orders_restart_at_any_point_gives_the_same_state() {
             if source=="log" {v["et"]=json!(at);}
             events.push(serde_json::from_value(v).unwrap());
         }
-        // Run the full sequence live.
+        // Run the full sequence live. Advance past the Starting reveal before comparing.
         let mut live=Collector::new(clock.clone(),1);
         for e in &events {let _=live.ingest(e.clone());}
+        clock.advance(3000);
         let live_state=state(&live);
         let live_turn=turn_id(&live);
         let live_errors=errors(&live);
@@ -207,6 +216,7 @@ fn random_orders_restart_at_any_point_gives_the_same_state() {
                 restarted.rebuild(events[..restart_at].to_vec()).unwrap();
             }
             for e in &events[restart_at..] {let _=restarted.ingest(e.clone());}
+            clock.advance(3000);
             assert_eq!(state(&restarted),live_state,
                 "seed {seed} case {case} restart at {restart_at}: state {} != live {}",
                 serde_json::to_value(state(&restarted)).unwrap(),serde_json::to_value(live_state).unwrap());
