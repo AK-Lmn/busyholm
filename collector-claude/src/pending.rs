@@ -85,6 +85,7 @@ impl Draft {
             notification: None,
             stop_reason: None,
             end_reason: None,
+            resumed: false,
         });
         f(&mut d);
         self.event.detail = Some(d);

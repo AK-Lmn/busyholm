@@ -43,6 +43,80 @@ fn child_meta() -> Vec<u8> {
     envelope("session_meta", json!({"id": CHILD_RAW,
         "source": {"subagent": {"thread_spawn": {"parent_thread_id": PARENT_RAW}}}}))
 }
+
+#[test]
+fn a_resumed_helper_keeps_its_alert_after_the_old_parent_ends() {
+    let mut rig = Rig::new();
+    rig.log(0, &parent_meta());
+    rig.log(1, &child_meta());
+    let child = rig.ctx.instance(Tool::Codex, CHILD_RAW);
+    let parent = rig.ctx.instance(Tool::Codex, PARENT_RAW);
+    let start = |source: &str| serde_json::to_vec(&json!({
+        "hook_event_name": "SessionStart", "session_id": CHILD_RAW, "source": source,
+    })).unwrap();
+    for source in ["startup", "compact"] {
+        let events = rig.hook(&start(source));
+        assert_eq!(events[0].parent.as_ref(), Some(&parent));
+    }
+    for _ in 0..2 {
+        let events = rig.hook(&start("resume"));
+        assert_eq!(events[0].parent, None);
+        assert_eq!(events[0].session_id.as_ref(), Some(&child));
+        assert!(serde_json::to_value(&events[0]).unwrap().get("detail").is_none());
+    }
+    let events = rig.log(1, &child_log("task_started"));
+    assert_eq!(events[0].parent, None);
+    rig.hook(&child_hook("PermissionRequest", true));
+    let pending = rig.core.pending_alerts();
+    let mut restarted = Collector::with_calendar(rig.clock.clone(), 1, Arc::new(FixedCalendar(0)));
+    restarted.restore_resumed_sessions(rig.core.resumed_sessions().clone()).unwrap();
+    restarted.restore_pending(pending).unwrap();
+    let mut fresh = Rig::new();
+    let mut rebuild = fresh.log(0, &parent_meta());
+    rebuild.extend(fresh.log(1, &child_meta()));
+    restarted.rebuild(rebuild).unwrap();
+    let end = serde_json::to_vec(&json!({"hook_event_name":"SessionEnd","session_id":PARENT_RAW})).unwrap();
+    let events = rig.hook(&end);
+    for event in events { restarted.ingest(event).unwrap(); }
+    for core in [&rig.core, &restarted] {
+        let snapshot = core.snapshot();
+        let waiting = snapshot.agents.iter().find(|agent| agent.id == child).expect("resumed child still present");
+        assert_eq!(waiting.parent, None);
+        assert_eq!(waiting.state, collector::contracts::snapshot::AgentState::NeedsYou);
+    }
+    assert_eq!(rig.core.ledger().days.values().next().unwrap()[&Tool::Codex].sessions, 2);
+}
+
+#[test]
+fn an_explicit_resume_before_the_rollout_survives_a_restart_without_a_pending_alert() {
+    let mut rig = Rig::new();
+    rig.log(0, &parent_meta());
+    let resume = serde_json::to_vec(&json!({
+        "hook_event_name": "SessionStart", "session_id": CHILD_RAW, "source": "resume",
+    })).unwrap();
+    rig.hook(&resume);
+    assert!(rig.core.pending_alerts().alerts.is_empty());
+
+    let mut restarted = Collector::with_calendar(rig.clock.clone(), 1, Arc::new(FixedCalendar(0)));
+    restarted.restore_resumed_sessions(rig.core.resumed_sessions().clone()).unwrap();
+    let mut fresh = Rig::new();
+    let mut events = fresh.log(0, &parent_meta());
+    events.extend(fresh.log(1, &child_meta()));
+    restarted.rebuild(events).unwrap();
+    for event in fresh.hook(&child_hook("PermissionRequest", true)) {
+        restarted.ingest(event).unwrap();
+    }
+    let end = serde_json::to_vec(&json!({"hook_event_name":"SessionEnd","session_id":PARENT_RAW})).unwrap();
+    for event in fresh.hook(&end) {
+        restarted.ingest(event).unwrap();
+    }
+    let child = rig.ctx.instance(Tool::Codex, CHILD_RAW);
+    let snapshot = restarted.snapshot();
+    let waiting = snapshot.agents.iter().find(|agent| agent.id == child).unwrap();
+    assert_eq!(waiting.parent, None);
+    assert_eq!(waiting.state, collector::contracts::snapshot::AgentState::NeedsYou);
+    assert_eq!(rig.core.ledger().days.values().next().unwrap()[&Tool::Codex].sessions, 2);
+}
 fn child_log(kind: &str) -> Vec<u8> { envelope("event_msg", json!({"type": kind, "turn_id": TURN_RAW})) }
 fn child_hook(kind: &str, with_turn: bool) -> Vec<u8> {
     let mut body = json!({"hook_event_name": kind, "session_id": CHILD_RAW});

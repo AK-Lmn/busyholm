@@ -119,6 +119,14 @@ pub struct EventDetail {
     /// Only on `session_end`.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub end_reason: Option<EndReason>,
+    /// Internal evidence from the Codex adapter, never part of the wire contract.
+    #[serde(skip)]
+    pub resumed: bool,
+}
+
+fn omit_detail(detail: &Option<EventDetail>) -> bool {
+    detail.as_ref().is_none_or(|d| d.resumed && d.activity.is_none() && d.error_class.is_none()
+        && d.notification.is_none() && d.stop_reason.is_none() && d.end_reason.is_none())
 }
 
 /// One usage-window sample. A source without a value for a window yields no sample (never 0%).
@@ -181,7 +189,7 @@ pub struct AgentEvent {
     /// Source time, only when the source states one. Omitted otherwise (never null).
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub et: Option<Ms>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    #[serde(default, skip_serializing_if = "omit_detail", deserialize_with = "present")]
     pub detail: Option<EventDetail>,
     /// Present exactly when `kind` is `usage_sample`.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
@@ -273,7 +281,15 @@ impl Validate for AgentEvent {
                 || d.error_class.is_some()
                 || d.notification.is_some()
                 || d.stop_reason.is_some()
-                || d.end_reason.is_some();
+                || d.end_reason.is_some()
+                || d.resumed;
+            check::ensure(
+                !d.resumed || (kind == EventKind::SessionStart && self.agent == Tool::Codex
+                    && self.source == EventSource::Hook && self.parent.is_none()
+                    && self.session_id.as_ref() == Some(&self.instance)),
+                "/detail/resumed",
+                "only allowed on top-level Codex session start hooks",
+            )?;
             check::ensure(any, "/detail", "must have at least 1 property; omit detail instead")?;
             check::ensure(
                 d.activity.is_none() || matches!(kind, EventKind::ToolEnd | EventKind::Heartbeat),
