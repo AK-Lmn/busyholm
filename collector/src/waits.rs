@@ -26,6 +26,8 @@ pub struct Waits {
     /// The agent sends nothing when a call was refused. A call that starts this long after a request and then ends
     /// shows that the agent went on.
     went_on_ms:Option<u64>,
+    /// Request ids whose log Answered arrived before the opening hook (the failed output can come first).
+    answered_ids:Vec<String>,
 }
 fn hash(name:Option<&str>)->Option<u64> {name.map(|n|{let mut h=DefaultHasher::new();n.hash(&mut h);h.finish()})}
 impl Agent {
@@ -61,7 +63,7 @@ impl Agent {
     }
 }
 impl Waits {
-    pub fn new(went_on_ms:Option<u64>)->Self {Self{agents:HashMap::new(),went_on_ms}}
+    pub fn new(went_on_ms:Option<u64>)->Self {Self{agents:HashMap::new(),went_on_ms,answered_ids:Vec::new()}}
     /// Sees every event an adapter is about to send, in order, and corrects the ones that end a tool call.
     /// `call` is the tool call of a hook, `mono` the monotonic clock.
     pub fn observe(&mut self,e:&mut AgentEvent,call:Option<Call>,mono:u64) {
@@ -75,12 +77,25 @@ impl Waits {
             E::Answered if e.source==EventSource::Registry=>{self.agents.remove(&e.instance);},
             E::Heartbeat if hook=>if let Some(id)=id {self.agent(&e.instance).start(id,name,mono);},
             E::NeedsPermission|E::NeedsAnswer if hook&&e.confidence==Confidence::Exact=>{
+                // A log Answered for this exact id already arrived: the opening hook is a late copy.
+                if e.kind==E::NeedsAnswer&&e.request_id.as_ref().is_some_and(|r|self.answered_ids.contains(r)) {
+                    if let Some(id)=e.request_id.clone() {self.agent(&e.instance).start(id,name,mono);}
+                    e.kind=E::Heartbeat;e.request_id=None;e.detail=None;
+                    return;
+                }
                 let agent=self.agent(&e.instance);
                 if let Some(id)=&e.request_id {agent.start(id.clone(),name,mono);}
                 // A notification names no tool. It only repeats an open request of its kind.
                 if name.is_some()||agent.asks.iter().all(|a|a.kind!=e.kind) {agent.ask(Ask{kind:e.kind,id:e.request_id.clone(),name,at:mono,turn:e.turn_id.clone()});}
             },
             E::ToolEnd|E::Answered=>{
+                // Remember the exact answered id so a later opening hook for it is dropped.
+                if e.kind==E::Answered {
+                    if let Some(r)=&e.request_id {
+                        if !self.answered_ids.contains(r) {self.answered_ids.push(r.clone());}
+                        while self.answered_ids.len()>64 {self.answered_ids.remove(0);}
+                    }
+                }
                 let Some(agent)=self.agents.get_mut(&e.instance) else {return};
                 if e.kind==E::Answered&&e.request_id.is_none()&&name.is_none() {
                     // The answer to a dialog that only a notification told about (an MCP server's form).

@@ -382,6 +382,11 @@ impl Collector {
         if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!closes_alert&&!log_answers {
             self.rejected+=1;return Ok(self.emit(moments));
         }
+        // A log Answered for an exact call id is remembered even before any question opens, so a later
+        // opening hook for the same id is dropped (review: the failed output can arrive before the hook).
+        if e.source==EventSource::Log&&e.kind==E::Answered {
+            if let Some(k)=&request_key {self.answered.insert(k.clone(),mono);}
+        }
         if !matches!(e.source,EventSource::Process) {i.last_activity=mono;}
         i.authority=(rank(&e),mono);i.view.host=e.host;
         if e.account_id.is_some(){i.view.account_id=e.account_id.clone();}

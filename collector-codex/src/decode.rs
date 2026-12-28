@@ -41,6 +41,9 @@ pub struct RolloutStream {
     weekly: Option<EventUsage>,
     five_hour_at: Option<u64>,
     weekly_at: Option<u64>,
+    /// Call ids whose function_call record named request_user_input, newest last. Bounded; not persisted.
+    #[serde(skip)]
+    question_calls: Vec<String>,
 }
 
 impl RolloutStream {
@@ -306,12 +309,24 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
         EnvelopeKind::ResponseItem => {
             // A failed request_user_input call records a function_call_output but no PostToolUse hook
             // (codex-rs/core/src/tools/registry.rs returns no post payload for an unsuccessful result).
-            // The durable output for the exact call id closes the pending question. Only the type and
-            // the call id are read; the output body is never parsed.
+            // The durable output for the exact call id closes the pending question. Only the type, the
+            // call id and the function name are read; the output body is never parsed.
             let Some(session) = stream.session.clone() else { return Some(Vec::new()); };
             let item: ResponseItem<'_> = serde_json::from_str(envelope.payload?.get()).ok()?;
-            if item.kind != Some("function_call_output") { return Some(Vec::new()); }
             let Some(call_id) = usable_id(item.call_id) else { return Some(Vec::new()); };
+            if item.kind == Some("function_call") {
+                // Remember call ids of request_user_input calls so their outputs alone emit Answered.
+                if item.name == Some("request_user_input") {
+                    if !stream.question_calls.iter().any(|id| id == call_id) {
+                        stream.question_calls.push(call_id.to_string());
+                        while stream.question_calls.len() > 64 { stream.question_calls.remove(0); }
+                    }
+                }
+                return Some(Vec::new());
+            }
+            if item.kind != Some("function_call_output") { return Some(Vec::new()); }
+            // Only a call the rollout named request_user_input emits Answered; other tools' outputs stay silent.
+            if !stream.question_calls.iter().any(|id| id == call_id) { return Some(Vec::new()); }
             let mut event = base(&session, EventKind::Answered, EventSource::Log, ctx, et);
             event.request_id = Some(request_id(&session, call_id, ctx));
             Some(vec![event])
@@ -417,11 +432,12 @@ struct Item<'a> {
     #[serde(default, borrow)] tool: Option<&'a str>,
 }
 
-/// A rollout response item. Only the type and the call id are read; the output body is never parsed.
+/// A rollout response item. Only the type, the call id and the function name are read; the output body is never parsed.
 #[derive(Deserialize)]
 struct ResponseItem<'a> {
     #[serde(rename = "type", default, borrow)] kind: Option<&'a str>,
     #[serde(default, borrow)] call_id: Option<&'a str>,
+    #[serde(default, borrow)] name: Option<&'a str>,
 }
 
 #[derive(Deserialize)]

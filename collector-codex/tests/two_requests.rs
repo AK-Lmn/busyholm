@@ -196,7 +196,8 @@ fn a_failed_question_call_closes_the_question_when_the_rollout_records_its_outpu
     hook["tool_input"] = json!({"questions": [{"id": "theme", "header": "Theme", "question": "Which theme?", "options": []}]});
     assert_eq!(run.hook("PreToolUse", hook), AgentState::NeedsYou);
     assert!(run.adapter.waiting());
-    // The rollout records the failed call's output. Only the type and call id are read, never the body.
+    // The rollout records the call and its failed output. Only type, name and call id are read, never the body.
+    run.log("response_item", json!({"type": "function_call", "name": "request_user_input", "call_id": "call_question"}));
     let output = json!({"type": "function_call_output", "call_id": "call_question",
         "output": "request_user_input requires non-empty options for every question"});
     assert_eq!(run.log("response_item", output), AgentState::Working);
@@ -209,13 +210,33 @@ fn a_failed_question_call_closes_the_question_when_the_rollout_records_its_outpu
 fn a_function_call_output_for_another_call_id_keeps_the_question_open() {
     let mut run = Run::new();
     assert_eq!(run.hook("PreToolUse", question_hook(false)), AgentState::NeedsYou);
+    // An output for a call the rollout did not name request_user_input emits nothing.
+    run.log("response_item", json!({"type": "function_call", "name": "Bash", "call_id": "call_other"}));
     let output = json!({"type": "function_call_output", "call_id": "call_other", "output": "done"});
     assert_eq!(run.log("response_item", output), AgentState::NeedsYou);
     assert!(run.adapter.waiting());
     // The matching output still closes it.
+    run.log("response_item", json!({"type": "function_call", "name": "request_user_input", "call_id": "call_question"}));
     let output = json!({"type": "function_call_output", "call_id": "call_question", "output": "answered"});
     assert_eq!(run.log("response_item", output), AgentState::Working);
     assert!(!run.adapter.waiting());
+}
+
+/// The failed function_call_output can arrive BEFORE the opening PreToolUse hook (hooks are asynchronous,
+/// installer/src/lib.rs). The later hook must not raise a question nobody can close (review: the output
+/// was processed and forgotten, then the hook opened a false NeedsYou).
+#[test]
+fn a_failed_output_before_the_opening_hook_leaves_no_false_question() {
+    let mut run = Run::new();
+    // The rollout records the call and its failed output first.
+    run.log("response_item", json!({"type": "function_call", "name": "request_user_input", "call_id": "call_question"}));
+    let output = json!({"type": "function_call_output", "call_id": "call_question",
+        "output": "request_user_input requires non-empty options for every question"});
+    run.log("response_item", output);
+    // The opening hook arrives late. It must be dropped, not raise a false NeedsYou.
+    assert_eq!(run.hook("PreToolUse", question_hook(false)), AgentState::Working,
+        "the late opening hook raised a false question");
+    assert!(!run.adapter.waiting(), "the adapter still waits for an answer nobody will give");
 }
 
 #[test]
