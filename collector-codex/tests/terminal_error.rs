@@ -168,7 +168,7 @@ fn failed_work_stops_at_the_failure_and_earns_no_turn_on_import() {
 
 /// YourTurn and Error fade to Idle after ten quiet minutes while the current turn id stays in the
 /// view. A copied failure of an OLDER turn must not repaint that quiet newer session either
-/// : the mismatched-turn guard did not cover Idle.
+/// The guard for another turn did not cover Idle.
 #[test]
 fn mismatched_failure_does_not_turn_quiet_idle_into_error() {
     let mut run = Run::new();
@@ -192,7 +192,7 @@ fn mismatched_failure_does_not_turn_quiet_idle_into_error() {
 }
 
 /// The same terminal failure (same session, same turn) counts and shows once, also when the first
-/// Error state has faded to Idle since : the dedup only held while Error was present.
+/// Error state has faded to Idle since.
 #[test]
 fn replayed_failure_after_error_fades_is_still_one_error() {
     let mut run = Run::new();
