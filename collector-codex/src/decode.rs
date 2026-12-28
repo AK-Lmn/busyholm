@@ -41,6 +41,12 @@ pub struct RolloutStream {
     weekly: Option<EventUsage>,
     five_hour_at: Option<u64>,
     weekly_at: Option<u64>,
+    /// Call ids of every function_call record this stream has seen, newest last. Bounded; not persisted.
+    #[serde(skip)]
+    seen_calls: Vec<String>,
+    /// Call ids whose function_call record named request_user_input, newest last. Bounded; not persisted.
+    #[serde(skip)]
+    question_calls: Vec<String>,
 }
 
 impl RolloutStream {
@@ -303,6 +309,45 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
             event.turn_id = turn_id;
             Some(vec![event])
         },
+        EnvelopeKind::ResponseItem => {
+            // A failed request_user_input call records a function_call_output but no PostToolUse hook
+            // (codex-rs/core/src/tools/registry.rs returns no post payload for an unsuccessful result).
+            // The durable output for the exact call id closes the pending question. Only the type, the
+            // call id and the function name are read; the output body is never parsed.
+            let Some(session) = stream.session.clone() else { return Some(Vec::new()); };
+            let item: ResponseItem<'_> = serde_json::from_str(envelope.payload?.get()).ok()?;
+            let Some(call_id) = usable_id(item.call_id) else { return Some(Vec::new()); };
+            if item.kind == Some("function_call") {
+                // Remember every call id this stream sees, so an output whose call record lies before
+                // the tail window can be told apart from an ordinary tool's output.
+                if !stream.seen_calls.iter().any(|id| id == call_id) {
+                    stream.seen_calls.push(call_id.to_string());
+                    while stream.seen_calls.len() > 64 { stream.seen_calls.remove(0); }
+                }
+                // Remember call ids of request_user_input calls so their outputs alone emit Answered.
+                if item.name == Some("request_user_input") {
+                    if !stream.question_calls.iter().any(|id| id == call_id) {
+                        stream.question_calls.push(call_id.to_string());
+                        while stream.question_calls.len() > 64 { stream.question_calls.remove(0); }
+                    }
+                }
+                return Some(Vec::new());
+            }
+            if item.kind != Some("function_call_output") { return Some(Vec::new()); }
+            // Only a call the rollout named request_user_input emits Answered; other tools' outputs stay silent.
+            if !stream.question_calls.iter().any(|id| id == call_id) {
+                // An ordinary tool output whose call this stream saw changes nothing and is remembered nowhere.
+                if stream.seen_calls.iter().any(|id| id == call_id) { return Some(Vec::new()); }
+                // The stream began after this call's function_call record (a tail window can start mid file).
+                // Pass on the bare call id once, never the output text; only an open or later opening
+                // question with exactly this id may use it. Marking the call seen keeps a re-read silent.
+                stream.seen_calls.push(call_id.to_string());
+                while stream.seen_calls.len() > 64 { stream.seen_calls.remove(0); }
+            }
+            let mut event = base(&session, EventKind::Answered, EventSource::Log, ctx, et);
+            event.request_id = Some(request_id(&session, call_id, ctx));
+            Some(vec![event])
+        },
         _ => Some(Vec::new()),
     }
 }
@@ -404,6 +449,14 @@ struct Item<'a> {
     #[serde(default, borrow)] tool: Option<&'a str>,
 }
 
+/// A rollout response item. Only the type, the call id and the function name are read; the output body is never parsed.
+#[derive(Deserialize)]
+struct ResponseItem<'a> {
+    #[serde(rename = "type", default, borrow)] kind: Option<&'a str>,
+    #[serde(default, borrow)] call_id: Option<&'a str>,
+    #[serde(default, borrow)] name: Option<&'a str>,
+}
+
 #[derive(Deserialize)]
 enum HookKind {
     SessionStart, SessionEnd, UserPromptSubmit, PreToolUse, PermissionRequest, PostToolUse,
@@ -454,11 +507,16 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
     // id is scoped by the thread itself: a hook can come before the rollout has told about a parent.
     let session = Session { parent: cached.map_or(parent, |s| s.parent.clone()),
         session_id: cached.map_or(main, |s| s.session_id.clone()), instance, host, root_id: root.into(), account_id };
+    // Codex keeps the bare hook name for this synchronous function. The async
+    // variant returns immediately, so it must stay ordinary tool activity.
+    let question = hook.tool_name == Some("request_user_input");
     let kind = match hook.hook_event_name {
         HookKind::SessionStart | HookKind::SubagentStart => EventKind::SessionStart,
         HookKind::SessionEnd | HookKind::SubagentStop => EventKind::SessionEnd,
         HookKind::UserPromptSubmit => EventKind::TurnStart,
         HookKind::PermissionRequest => EventKind::NeedsPermission,
+        HookKind::PreToolUse if question => EventKind::NeedsAnswer,
+        HookKind::PostToolUse if question => EventKind::Answered,
         HookKind::PreToolUse | HookKind::PreCompact | HookKind::PostCompact => EventKind::Heartbeat,
         HookKind::PostToolUse => EventKind::ToolEnd,
         HookKind::Stop => EventKind::TurnEnd,
@@ -468,13 +526,13 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
     let mut event = base(&session, kind, EventSource::Hook, ctx, source_time(hook.timestamp));
     event.turn_id = usable_id(hook.turn_id).map(|id| ctx.instance(Tool::Codex, &format!("turn:{}:{id}",session.instance)));
     let call_id = usable_id(hook.request_id.or(hook.tool_use_id).or(hook.call_id)).map(|id| request_id(&session, id, ctx));
-    if matches!(kind, EventKind::NeedsPermission | EventKind::ToolEnd) {
+    if matches!(kind, EventKind::NeedsPermission | EventKind::NeedsAnswer | EventKind::Answered | EventKind::ToolEnd) {
         event.request_id = call_id.clone();
     }
     match hook.hook_event_name {
         HookKind::Stop => stopped(&mut event, StopReason::EndTurn),
         HookKind::Interrupt => stopped(&mut event, StopReason::Interrupted),
-        HookKind::PreToolUse | HookKind::PostToolUse => active(&mut event, tool_activity(hook.tool_name.unwrap_or(""))),
+        HookKind::PreToolUse | HookKind::PostToolUse if !question => active(&mut event, tool_activity(hook.tool_name.unwrap_or(""))),
         HookKind::SessionEnd | HookKind::SubagentStop => {
             let reason = match hook.reason { Some(RawEndReason::Clear) => EndReason::Clear,
                 Some(RawEndReason::Resume) => EndReason::Resume, Some(RawEndReason::Logout) => EndReason::Logout,
