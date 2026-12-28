@@ -103,6 +103,19 @@ struct Evidence {
 fn valid_id(s:&str)->bool {s.len()==32&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
 /// Tools the product cannot raise alerts for in this version, whatever adapters exist.
 fn alerts_unsupported(tool:Tool)->bool {matches!(tool,Tool::Antigravity|Tool::Gemini|Tool::Cursor|Tool::Aider|Tool::Other)}
+/// Stored Codex relationship overrides. A string is the original standalone record.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum CodexRelationship {
+    Standalone(String),
+    Attached { instance: String, parent: String },
+}
+impl CodexRelationship {
+    fn instance(&self)->&str {
+        match self {Self::Standalone(id)=>id,Self::Attached{instance,..}=>instance}
+    }
+}
+
 pub struct Collector {
     clock:Arc<dyn Clock>, instances:BTreeMap<String,Instance>, connectors:BTreeMap<(Tool,String),ToolStatus>,
     usage:UsageStore, ledger:LedgerStore, ordinals:BTreeMap<Tool,u16>,
@@ -113,7 +126,7 @@ pub struct Collector {
     failed:BTreeMap<(String,String,String),u64>,
     /// Instances whose end is known. A late event of a child must not put a finished parent back as a placeholder.
     ended:BTreeMap<String,u64>,
-    resumed_sessions:VecDeque<String>,
+    resumed_sessions:VecDeque<CodexRelationship>,
     last_accounted:u64,last_wall:u64,last_snapshot:Option<u64>,dirty:bool,quick:u32,invalid:u64,rejected:u64,
     usage_stale:Vec<bool>,
     /// What the installer last reported for each tool (`set_hooks`), also before the connector exists.
@@ -258,20 +271,53 @@ impl Collector {
     }
 
     fn reconcile_resume(&mut self,e:&mut AgentEvent,wall:u64,live:bool) {
+        if e.agent!=Tool::Codex {return;}
+        let previous=self.resumed_sessions.iter().find(|record|record.instance()==e.instance);
+        let mut update=None;
         if e.detail.as_ref().is_some_and(|d|d.resumed) {
-            self.resumed_sessions.retain(|id|id!=&e.instance);
-            if self.resumed_sessions.len()==MAX_RESUMED_SESSIONS {self.resumed_sessions.pop_front();}
-            self.resumed_sessions.push_back(e.instance.clone());
-        }
-        if e.agent!=Tool::Codex||!self.resumed_sessions.contains(&e.instance) {return;}
-        e.parent=None;e.session_id=Some(e.instance.clone());
-        if let Some(i)=self.instances.get_mut(&e.instance) {
-            let was_child=i.view.parent.is_some()||i.view.session_id.as_ref().is_some_and(|id|id!=&e.instance);
-            i.view.parent=None;i.view.session_id=e.session_id.clone();
-            if live&&was_child&&i.main_session_at.is_none() {
-                self.ledger.count(e.agent,wall,Counter::Sessions);i.main_session_at=Some(wall);i.placeholder=false;
+            update=Some(CodexRelationship::Standalone(e.instance.clone()));
+        } else if previous.is_some()&&e.detail.as_ref().is_some_and(|d|d.codex_parent_hook) {
+            if let Some(parent)=&e.parent {
+                let mut ancestor=Some(parent.as_str());
+                let mut steps=0;
+                while let Some(id)=ancestor {
+                    if id==e.instance||steps==64 {break;}
+                    ancestor=self.instances.get(id).and_then(|i|i.view.parent.as_deref());
+                    steps+=1;
+                }
+                if ancestor.is_none() {
+                    update=Some(CodexRelationship::Attached{instance:e.instance.clone(),parent:parent.clone()});
+                }
             }
-            self.dirty|=was_child;
+        }
+        if let Some(record)=update.filter(|record|previous!=Some(record)) {
+            self.resumed_sessions.retain(|old|old.instance()!=e.instance);
+            if self.resumed_sessions.len()==MAX_RESUMED_SESSIONS {self.resumed_sessions.pop_front();}
+            self.resumed_sessions.push_back(record);
+        }
+        match self.resumed_sessions.iter().find(|record|record.instance()==e.instance) {
+            Some(CodexRelationship::Attached{parent,..})=>{
+                e.parent=Some(parent.clone());e.session_id=e.parent.clone();
+                if let Some(i)=self.instances.get_mut(&e.instance) {
+                    if i.view.parent.as_ref()!=Some(parent) {
+                        i.view.parent=None;
+                        // A completed standalone period was real, unlike a provisional main inferred before its rollout.
+                        i.main_session_at=None;
+                    }
+                }
+            }
+            Some(CodexRelationship::Standalone(_))=>{
+                e.parent=None;e.session_id=Some(e.instance.clone());
+                if let Some(i)=self.instances.get_mut(&e.instance) {
+                    let was_child=i.view.parent.is_some()||i.view.session_id.as_ref().is_some_and(|id|id!=&e.instance);
+                    i.view.parent=None;i.view.session_id=e.session_id.clone();
+                    if live&&was_child&&i.main_session_at.is_none() {
+                        self.ledger.count(e.agent,wall,Counter::Sessions);i.main_session_at=Some(wall);i.placeholder=false;
+                    }
+                    self.dirty|=was_child;
+                }
+            }
+            None=>{}
         }
     }
     /// Somebody below `id` (the way `remove` goes down, so also a child of a child) still waits for an answer or
@@ -712,10 +758,15 @@ impl Collector {
         }
         self.refresh_coverage();self.dirty=true;Ok(())
     }
-    pub fn resumed_sessions(&self)->&VecDeque<String> {&self.resumed_sessions}
-    pub fn restore_resumed_sessions(&mut self,ids:VecDeque<String>)->Result<(),CoreError> {
-        let valid=ids.len()<=MAX_RESUMED_SESSIONS&&ids.iter().collect::<BTreeSet<_>>().len()==ids.len()
-            &&ids.iter().all(|id|id.len()==32&&id.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)));
+    pub fn resumed_sessions(&self)->&VecDeque<CodexRelationship> {&self.resumed_sessions}
+    pub fn restore_resumed_sessions(&mut self,ids:VecDeque<CodexRelationship>)->Result<(),CoreError> {
+        let valid_id=|id:&str|id.len()==32&&id.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b));
+        let valid=ids.len()<=MAX_RESUMED_SESSIONS
+            &&ids.iter().map(CodexRelationship::instance).collect::<BTreeSet<_>>().len()==ids.len()
+            &&ids.iter().all(|record|valid_id(record.instance())&&match record {
+                CodexRelationship::Standalone(_)=>true,
+                CodexRelationship::Attached{instance,parent}=>parent!=instance&&valid_id(parent),
+            });
         if !valid {return Err(CoreError::InvalidEvent);}
         self.resumed_sessions=ids;Ok(())
     }

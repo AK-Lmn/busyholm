@@ -252,7 +252,7 @@ pub(crate) fn base(session: &Session, kind: EventKind, source: EventSource, ctx:
 fn request_id(session: &Session, id: &str, ctx: &AdapterContext) -> String {
     ctx.instance(Tool::Codex, &format!("request:{}:{id}",session.session_id))
 }
-fn detail() -> EventDetail { EventDetail { activity: None, error_class: None, notification: None, stop_reason: None, end_reason: None, resumed: false } }
+fn detail() -> EventDetail { EventDetail { activity: None, error_class: None, notification: None, stop_reason: None, end_reason: None, resumed: false, codex_parent_hook: false } }
 /// The process of a thread is gone.
 pub(crate) fn gone(session: &Session, ctx: &AdapterContext) -> AgentEvent {
     let mut event = base(session, EventKind::SessionEnd, EventSource::Process, ctx, None);
@@ -539,6 +539,8 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
     let child = matches!(hook.hook_event_name, HookKind::SubagentStart | HookKind::SubagentStop);
     if child && agent.is_none() { return Ok(Vec::new()); }
     let parent = agent.as_ref().map(|_| main.clone());
+    let codex_parent_hook = parent.is_some() && matches!(hook.hook_event_name,
+        HookKind::SubagentStart | HookKind::UserPromptSubmit | HookKind::PreToolUse | HookKind::PermissionRequest);
     let instance = agent.unwrap_or_else(|| main.clone());
     let cached = known.get(&instance);
     // Codex dispatches SessionStart with a source only for a top-level session.
@@ -551,8 +553,8 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
     // A thread the rollout already described keeps its parent and session id, so hook and log events agree. A turn
     // id is scoped by the thread itself: a hook can come before the rollout has told about a parent.
     let session = Session {
-        parent: if resumed { None } else { cached.map_or(parent, |s| s.parent.clone()) },
-        session_id: if resumed { main } else { cached.map_or(main, |s| s.session_id.clone()) },
+        parent: if resumed || codex_parent_hook { parent } else { cached.map_or(parent, |s| s.parent.clone()) },
+        session_id: if resumed || codex_parent_hook { main } else { cached.map_or(main, |s| s.session_id.clone()) },
         instance, host, root_id: root.into(), account_id,
     };
     // Codex keeps the bare hook name for this synchronous function. The async
@@ -590,6 +592,7 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
         },
         _ => {},
     }
+    if codex_parent_hook { event.detail.get_or_insert_with(detail).codex_parent_hook = true; }
     waits.observe(&mut event, hook.tool_name.map(|name| Call { name: Some(name), id: call_id }), ctx.clock.monotonic_ms());
     validated(vec![event])
 }

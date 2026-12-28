@@ -120,6 +120,48 @@ fn an_explicit_resume_before_the_rollout_survives_a_restart_without_a_pending_al
 fn child_log(kind: &str) -> Vec<u8> { envelope("event_msg", json!({"type": kind, "turn_id": TURN_RAW})) }
 
 #[test]
+fn a_resumed_helper_reattaches_to_the_parent_named_by_a_live_hook() {
+    let mut rig = Rig::new();
+    let current_parent = "NEW-SYNTHETIC-PARENT";
+    let send = |value: Value| serde_json::to_vec(&value).unwrap();
+    rig.log(0, &parent_meta());
+    rig.log(1, &child_meta());
+    rig.hook(&send(json!({"hook_event_name":"SessionStart","session_id":current_parent,"source":"startup"})));
+    rig.hook(&send(json!({"hook_event_name":"SessionStart","session_id":CHILD_RAW,"source":"resume"})));
+    let child = rig.ctx.instance(Tool::Codex, CHILD_RAW);
+    let parent = rig.ctx.instance(Tool::Codex, current_parent);
+    let request = send(json!({"hook_event_name":"PermissionRequest","session_id":current_parent,"agent_id":CHILD_RAW,"call_id":"rq"}));
+    for _ in 0..2 {
+        let events = rig.hook(&request);
+        assert_eq!(events[0].parent.as_ref(), Some(&parent));
+    }
+    let events = rig.log(1, &child_log("task_started"));
+    assert_eq!(events[0].parent.as_ref(), Some(&parent));
+    let counts = &rig.core.ledger().days.values().next().unwrap()[&Tool::Codex];
+    assert_eq!(counts.sessions, 3, "two main agents plus the standalone resume");
+
+    let mut restarted = Collector::with_calendar(rig.clock.clone(), 1, Arc::new(FixedCalendar(0)));
+    restarted.load_ledger(rig.core.ledger().clone()).unwrap();
+    let memory = serde_json::to_vec(rig.core.resumed_sessions()).unwrap();
+    restarted.restore_resumed_sessions(serde_json::from_slice(&memory).unwrap()).unwrap();
+    restarted.restore_pending(rig.core.pending_alerts()).unwrap();
+    let mut fresh = Rig::new();
+    let mut events = fresh.log(0, &parent_meta());
+    events.extend(fresh.log(1, &child_meta()));
+    restarted.rebuild(events).unwrap();
+    let old_end = send(json!({"hook_event_name":"SessionEnd","session_id":PARENT_RAW}));
+    for e in fresh.hook(&old_end) { restarted.ingest(e).unwrap(); }
+    let snapshot = restarted.snapshot();
+    let waiting = snapshot.agents.iter().find(|agent| agent.id == child).unwrap();
+    assert_eq!(waiting.parent.as_ref(), Some(&parent));
+    assert_eq!(waiting.state, collector::contracts::snapshot::AgentState::NeedsYou);
+    let current_end = send(json!({"hook_event_name":"SessionEnd","session_id":current_parent}));
+    for e in fresh.hook(&current_end) { restarted.ingest(e).unwrap(); }
+    assert!(restarted.snapshot().agents.iter().all(|agent| agent.id != child));
+    assert_eq!(restarted.ledger().days.values().next().unwrap()[&Tool::Codex].sessions, 3);
+}
+
+#[test]
 fn resuming_a_parent_placeholder_counts_the_new_main_session_once() {
     let mut rig = Rig::new();
     rig.log(0, &parent_meta());
