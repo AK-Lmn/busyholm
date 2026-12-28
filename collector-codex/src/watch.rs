@@ -9,8 +9,17 @@ const MAX_NOTICES: usize = 64;
 const MAX_ENTRIES: usize = 128;
 const MAX_FILES: usize = 16;
 const BACKSTOP: Duration = Duration::from_secs(2);
+/// The backstop looks through the folders of the days around today; through all of them this often, and at once after
+/// a lost notice. New sessions always go to the folder of the day they begin.
+const WALK: Duration = Duration::from_secs(60);
 /// Hard cap on the polls one rebuild may run while draining startup history.
 const REBUILD_PASSES: usize = 256;
+
+/// `YYYY/MM/DD` of yesterday, today and tomorrow in UTC: one of them is today wherever the computer is.
+fn days_around(now_ms: u64) -> Vec<String> {
+    [-1, 0, 1].into_iter().filter_map(|n| time::OffsetDateTime::from_unix_timestamp((now_ms / 1000) as i64 + n * 86_400).ok())
+        .map(|at| format!("{:04}/{:02}/{:02}", at.year(), u8::from(at.month()), at.day())).collect()
+}
 
 /// The directory is opened only when the scan reaches the front of the queue, so pending scans hold no descriptor.
 struct DirectoryScan { path: PathBuf, depth: usize, entries: Option<ReadDir>, recent: bool }
@@ -25,6 +34,7 @@ pub(crate) struct RolloutWatch {
     queued: BTreeSet<PathBuf>,
     scans: VecDeque<DirectoryScan>,
     last_scan: Instant,
+    last_walk: Instant,
     /// Startup history is drained: files attached from now on are live work only.
     started: bool,
 }
@@ -45,7 +55,7 @@ impl RolloutWatch {
         let entries = fs::read_dir(&root).map_err(|_| AdapterError::Io)?;
         let scans = VecDeque::from([DirectoryScan { path: root.clone(), depth: 0, entries: Some(entries), recent: true }]);
         Ok(Self { root, _watcher: watcher, notices, dropped, tails: BTreeMap::new(), ready: VecDeque::new(),
-            queued: BTreeSet::new(), scans, last_scan: Instant::now(), started: false })
+            queued: BTreeSet::new(), scans, last_scan: Instant::now(), last_walk: Instant::now(), started: false })
     }
 
     fn queue(&mut self, path: PathBuf) {
@@ -67,6 +77,16 @@ impl RolloutWatch {
         let depth = relative.components().count();
         if depth > 3 || self.scans.iter().any(|scan| scan.path == path) || reject_symlinks(&path).is_err() { return; }
         self.scans.push_back(DirectoryScan { path, depth, entries: None, recent });
+    }
+
+    /// Queues the folders of the backstop. Recent files only: one too old for the startup scan must not be tailed from byte 0.
+    fn look_again(&mut self, now_ms: u64, all: bool) {
+        if all || self.last_walk.elapsed() >= WALK {
+            self.directory(self.root.clone(), true);
+            self.last_walk = Instant::now();
+        } else {
+            for day in days_around(now_ms) { self.directory(self.root.join(day), true); }
+        }
     }
 
     fn discover(&mut self, adapter: &mut CodexAdapter, ctx: &AdapterContext) {
@@ -120,10 +140,9 @@ impl RolloutWatch {
     }
 
     fn poll_batch(&mut self, adapter: &mut CodexAdapter, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
-        let rescan = self.dropped.swap(false, Ordering::Relaxed) || self.last_scan.elapsed() >= BACKSTOP;
-        if rescan {
-            // Recent only: files too old for the startup scan must not be tailed from byte 0 here.
-            self.directory(self.root.clone(), true);
+        let lost = self.dropped.swap(false, Ordering::Relaxed);
+        if lost || self.last_scan.elapsed() >= BACKSTOP {
+            self.look_again(ctx.now_ms(), lost);
             let paths: Vec<_> = self.tails.keys().cloned().collect();
             for path in paths { self.queue(path); }
             self.last_scan = Instant::now();
@@ -168,5 +187,35 @@ impl RolloutWatch {
             if more { self.queue(path); }
         }
         Ok(events)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_days_around_now_cross_months_and_years() {
+        // 2027-01-01 00:30 UTC
+        assert_eq!(days_around(1_798_763_400_000), ["2026/12/31", "2027/01/01", "2027/01/02"]);
+        assert_eq!(days_around(1_798_763_400_000 - 45 * 86_400_000), ["2026/11/16", "2026/11/17", "2026/11/18"]);
+    }
+
+    #[test]
+    fn the_backstop_looks_through_all_days_only_once_a_minute_or_after_a_lost_notice() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join(format!("target/backstop-tests/{}", std::process::id()));
+        fs::create_dir_all(root.join("2020/01/01")).unwrap();
+        let mut watch = RolloutWatch::new(&root, Arc::default()).unwrap();
+        let mut queued = |all: bool, last_walk: Instant| {
+            watch.scans.clear();
+            watch.last_walk = last_walk;
+            watch.look_again(1_798_763_400_000, all);
+            watch.scans.iter().map(|scan| scan.path.strip_prefix(&root).unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        let now = Instant::now();
+        assert_eq!(queued(false, now), [Path::new("2026/12/31"), Path::new("2027/01/01"), Path::new("2027/01/02")]);
+        assert_eq!(queued(true, now), [Path::new("")], "a lost notice could be about any day");
+        if let Some(a_minute_ago) = now.checked_sub(WALK) { assert_eq!(queued(false, a_minute_ago), [Path::new("")]); }
+        let _ = fs::remove_dir_all(&root);
     }
 }
