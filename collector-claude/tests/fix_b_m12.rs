@@ -148,8 +148,7 @@ fn an_old_session_that_goes_on_loses_nothing_while_it_waits_for_its_turn() {
     let scratch = Scratch::new("old-waits");
     let paths: Vec<_> = (0..3 * OLD_PER_PASS).map(|n| {
         let path = scratch.join(&format!("projects/synthetic/old-{n:04}.jsonl"));
-        let lines = if n == 2 * OLD_PER_PASS + 7 { 20_000 } else { 1 };
-        std::fs::write(&path, "bad-old\n".repeat(lines)).unwrap();
+        std::fs::write(&path, if n == 2 * OLD_PER_PASS + 8 { "bad-old\n".repeat(20_000) } else { "half a li".into() }).unwrap();
         modified(&path, NOW - 2 * ACTIVE_MS);
         path
     }).collect();
@@ -157,11 +156,16 @@ fn an_old_session_that_goes_on_loses_nothing_while_it_waits_for_its_turn() {
     core.poll(NOW, &test_id);
     // 300 KB in the first seconds, much more than the usual 64 KiB at the end.
     let line = format!("{}\n", "x".repeat(9_999));
-    append(&paths[2 * OLD_PER_PASS + 7], line.repeat(30).as_bytes(), NOW + 1_000);
+    append(&paths[2 * OLD_PER_PASS + 7], format!("ne\n{}", line.repeat(30)).as_bytes(), NOW + 1_000);
+    // Another file comes to the same place. It is longer than the one before.
+    let other = scratch.join("other");
+    std::fs::write(&other, line.repeat(40)).unwrap();
+    modified(&other, NOW + 1_000);
+    std::fs::rename(&other, &paths[2 * OLD_PER_PASS + 8]).unwrap();
     for pass in 1..=3 {
         core.poll(NOW + pass * DISCOVERY_MS, &test_id);
     }
-    assert_eq!(core.stats.bad_lines, 30, "every new line once, and nothing from before");
+    assert_eq!(core.stats.bad_lines, 31 + 40, "every new line once, also the one that was half there");
 }
 
 #[test]

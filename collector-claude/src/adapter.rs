@@ -15,7 +15,7 @@ use busyholm_contracts::common::Confidence;
 use serde_json::Value;
 
 use crate::dedup::Dedup;
-use crate::fsx::{self, DirItem, Fsx};
+use crate::fsx::{self, DirItem, FileId, Fsx};
 use crate::hooks::{map_hook, request_of, text, MAX_BODY};
 use crate::pending::Draft;
 use crate::process::{may_be_claude, same_process_start, ProcInfo, ProcessTracker};
@@ -168,8 +168,9 @@ pub struct ClaudeCore {
     // Wall time for the event and monotonic time for the grace period.
     left_busy: HashMap<InstanceId, (u64, u64)>,
     last_discovery_mono: Option<u64>,
-    /// Transcripts found unchanged for `ACTIVE_MS` with their length then, and where among them the next pass goes on.
-    old: HashMap<PathBuf, u64>,
+    /// Transcripts found unchanged for `ACTIVE_MS`, which file it was and its length then, and where among them the
+    /// next pass goes on.
+    old: HashMap<PathBuf, (FileId, u64)>,
     old_from: usize,
     listing: Listing,
     procs: Option<Vec<ProcInfo>>,
@@ -356,7 +357,7 @@ impl ClaudeCore {
                 continue;
             };
             if now_ms.saturating_sub(meta.mtime_ms) > ACTIVE_MS {
-                self.old.insert(path.clone(), meta.len);
+                self.old.insert(path.clone(), (meta.id, meta.len));
                 if let Some(entry) = self.tails.remove(path) {
                     self.resume.push_back((path.clone(), entry));
                     if self.resume.len() > MAX_RESUME_TAILS {
@@ -365,13 +366,18 @@ impl ClaudeCore {
                 }
                 continue;
             }
-            let len_before = self.old.remove(path);
+            let before = self.old.remove(path);
             if !self.tails.contains_key(path) {
                 let saved = self.resume.iter().position(|(p, _)| p == path)
                     .and_then(|i| self.resume.remove(i)).map(|(_, entry)| entry);
                 let entry = saved.unwrap_or_else(|| TailEntry {
                     state: TailState::default(), role: role.clone(), reader: TranscriptReader::new(),
-                    backfill: len_before.map_or(0, |len| meta.len.saturating_sub(len)).clamp(BACKFILL_BYTES, MAX_BACKFILL_BYTES),
+                    backfill: match before {
+                        // What it gained, and the usual piece before it: the old end can be the middle of a line.
+                        Some((id, len)) if id == meta.id && len <= meta.len => meta.len - len + BACKFILL_BYTES,
+                        Some(_) => MAX_BACKFILL_BYTES, // another file, or cut: all of it is new
+                        None => BACKFILL_BYTES,
+                    }.min(MAX_BACKFILL_BYTES),
                 });
                 self.tails.insert(path.clone(), entry);
             }
