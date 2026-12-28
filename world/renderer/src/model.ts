@@ -593,9 +593,13 @@ export class WorldModel {
       return { intent: 'leaving', x: this.doorX(r), dy: 0, facing: 1, loop: LOOPS.stand, key: 'leave', anim: 'stand', run: false, glow: false };
     }
 
-    if (this.alerts.has(r.id) || r.state === 'needs_you') {
-      const waiting = [...this.alerts.values()].sort(oldestFirst);
-      const q = Math.max(0, waiting.findIndex((a) => a.agent === r.id));
+    const waiting = new Set<string>();
+    for (const a of [...this.alerts.values()].sort(oldestFirst)) {
+      const agent = this.res.get(a.agent);
+      waiting.add(agent?.parent ?? a.agent);
+    }
+    if (waiting.has(r.id) || r.state === 'needs_you') {
+      const q = Math.max(0, [...waiting].indexOf(r.id));
       const spot = L.bell.rope - q * 13;
       const arrived = r.arrivedAt;
       const ringing = arrived !== null && t - arrived < 1.25;
