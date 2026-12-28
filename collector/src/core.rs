@@ -570,7 +570,7 @@ impl Collector {
         let wall=self.clock.now_ms();let mono=self.clock.monotonic_ms();
         let alive:BTreeSet<_>=events.iter().filter(|e|e.kind==E::ProcessUp).map(|e|e.instance.clone()).collect();
         let mut ordered=events;ordered.sort_by_key(|e|(e.et.unwrap_or(e.t),rank(e)));
-        let mut started=BTreeSet::new();
+        let mut started=BTreeSet::new();let mut unsure=BTreeSet::new();
         for e in ordered {
             if e.kind==E::UsageSample {self.usage.insert_scoped(e.usage.unwrap(),e.account_id,e.root_id,wall);continue;}
             if e.kind==E::ProcessUp&&self.instances.contains_key(&e.instance) {self.instances.get_mut(&e.instance).unwrap().alive=Some(true);continue;}
@@ -581,9 +581,14 @@ impl Collector {
             // count again after a restart. A normal end is not remembered here: a Stop hook that was blocked looks the
             // same, and the real end of that turn has to get through.
             // A long rollout is read from its middle. While no start was seen, what else names a turn tells the current one.
+            // A late result of the turn before looks the same: with two names no turn is known, so the real end and the
+            // real failure still get through.
             if e.turn_id.is_some() {
                 if e.kind==E::TurnStart {i.view.turn_id=e.turn_id.clone();started.insert(e.instance.clone());}
-                else if e.agent==Tool::Codex&&!is_codex_failure(&e)&&!started.contains(&e.instance) {i.view.turn_id=e.turn_id.clone();}
+                else if e.agent==Tool::Codex&&!is_codex_failure(&e)&&!started.contains(&e.instance)&&!unsure.contains(&e.instance) {
+                    if i.view.turn_id.is_some()&&i.view.turn_id!=e.turn_id {i.view.turn_id=None;unsure.insert(e.instance.clone());}
+                    else {i.view.turn_id=e.turn_id.clone();}
+                }
             }
             if is_codex_failure(&e) {
                 let key=(e.root_id.clone(),e.instance.clone(),e.turn_id.clone().unwrap());

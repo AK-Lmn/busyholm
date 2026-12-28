@@ -198,8 +198,6 @@ fn the_real_end_of_a_turn_with_a_blocked_stop_gets_through_after_a_restart() {
 fn a_copied_failure_is_told_apart_when_the_start_of_the_turn_was_not_read() {
     for tail in [
         vec![codex_log("tool_end",1,Some(102),BASE+2000)],
-        // The end of the turn before it is still in the part that is read.
-        vec![codex_log("tool_end",1,Some(101),BASE+1000),codex_log("tool_end",1,Some(102),BASE+2000)],
         // A late result of the turn before does not count once a start was seen.
         vec![codex_log("turn_start",1,Some(102),BASE+1000),codex_log("tool_end",1,Some(101),BASE+2000)],
     ] {
@@ -214,5 +212,28 @@ fn a_copied_failure_is_told_apart_when_the_start_of_the_turn_was_not_read() {
         assert_eq!(state(&restarted),AgentState::Working,"an old failure repainted the turn that is running");
         restarted.ingest(codex_log("error",1,Some(102),clock.now_ms())).unwrap();
         assert_eq!(state(&restarted),AgentState::Error,"the failure of the running turn is shown");
+    }
+}
+
+/// Two turns are named and no start was read: a late result of the turn before looks like the current turn. Whichever
+/// comes last, the real end and the real failure of the running turn get through.
+#[test]
+fn a_late_result_of_the_turn_before_does_not_hide_the_real_end_after_a_restart() {
+    for (first,last) in [(101,102),(102,101)] {
+        for (kind,shown) in [("turn_end",AgentState::YourTurn),("error",AgentState::Error)] {
+            let clock=Arc::new(FakeClock::new(BASE+4000));
+            let mut restarted=Collector::new(clock.clone(),1);
+            restarted.rebuild(vec![
+                process_up(1,BASE),
+                codex_log("session_start",1,None,BASE),
+                codex_log("tool_end",1,Some(first),BASE+1000),
+                codex_log("tool_end",1,Some(last),BASE+2000),
+                codex_log("tool_end",1,Some(first),BASE+3000),
+            ]).unwrap();
+            clock.advance(3000); // past the Starting reveal
+            assert_eq!(state(&restarted),AgentState::Working);
+            restarted.ingest(codex_log(kind,1,Some(102),clock.now_ms())).unwrap();
+            assert_eq!(state(&restarted),shown,"{kind} of the running turn was taken for another turn ({first}, {last})");
+        }
     }
 }
