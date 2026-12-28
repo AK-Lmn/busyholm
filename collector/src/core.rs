@@ -254,13 +254,15 @@ impl Collector {
         if let Some(at)=i.main_session_at.take() {self.ledger.uncount(e.agent,at,Counter::Sessions);}
         self.dirty=true;Ok(())
     }
-    /// An exact SessionStart without a parent ends an old parent link: the session was reopened as its own
-    /// root, so ending the old parent must not remove it (issue 37). Identity metadata is never "stale", so
-    /// this runs before any dedup or authority rejection, in the live path and in the restart rebuild alike.
+    /// Codex writes who a session belongs to at the top of its log each time it opens it. When that names no
+    /// parent any more, the session was reopened as its own root, and ending the old parent must not remove it
+    /// (issue 37). A hook without a parent proves nothing: right after a restart Busyholm may not know the
+    /// parent yet. Identity metadata is never "stale", so this runs before any dedup or authority rejection,
+    /// in the live path and in the restart rebuild alike.
     /// The session count moves only live: the rebuild replays durable events into a ledger that already
     /// holds their counts.
     fn detach_parent(&mut self,e:&AgentEvent,wall:u64,live:bool) {
-        if e.kind!=E::SessionStart||e.parent.is_some()||e.confidence!=Confidence::Exact {return;}
+        if e.agent!=Tool::Codex||e.source!=EventSource::Log||e.kind!=E::SessionStart||e.parent.is_some()||e.confidence!=Confidence::Exact {return;}
         let Some(i)=self.instances.get_mut(&e.instance) else {return};
         if i.view.parent.take().is_none() {return;}
         i.view.session_id=Some(e.session_id.clone().unwrap_or_else(||e.instance.clone()));
