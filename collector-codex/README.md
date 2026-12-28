@@ -54,6 +54,7 @@ checkpoint persistence in the app data directory.
   diagnostics. Serde skips content fields without building a generic JSON value.
 - A terminal error object on `task_complete` marks the turn as failed. It
   closes the work interval without counting a finished turn, including on import.
+  An explicit usage or spend limit shows as limited with no assumed reset time.
 - Tool failures are activity observations, not proof of a failed turn. Content
   in `response_item`, instructions, messages and compacted records is ignored.
 - A hook with an `agent_id` belongs to that subagent. Codex sets it on the hooks inside a

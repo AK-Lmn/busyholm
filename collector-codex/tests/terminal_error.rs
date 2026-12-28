@@ -87,3 +87,28 @@ fn import_closes_failed_work_but_keeps_old_and_successful_completions() {
         assert_eq!(record(payload), Kind::End(number("t2")));
     }
 }
+
+#[test]
+fn explicit_usage_limits_stay_limited_and_stream_retries_are_not_terminal() {
+    let mut run = Run::new();
+    run.prompt("t1");
+    run.line("event_msg", json!({"type":"stream_error","message":"retrying","codex_error_info":null}));
+    assert_eq!(run.core.snapshot().attention.needs_you, 0);
+    assert!(run.core.ledger().days.values().flat_map(|day| day.values()).all(|counts| counts.errors == 0));
+    run.line("event_msg", complete("t1", json!("usage_limit_exceeded")));
+    assert_eq!(run.core.snapshot().agents[0].state, AgentState::Limited);
+    assert_eq!(run.core.snapshot().agents[0].limited_until, None);
+}
+
+#[test]
+fn failed_work_stops_at_the_failure_and_earns_no_turn_on_import() {
+    use collector::{contracts::common::Tool, history::{Kind, Record, Tally, Thread}, ledger::FixedCalendar};
+    let mut tally = Tally::new(Arc::new(FixedCalendar(0)), "2026-10-13").unwrap();
+    let mut thread = Thread::new(Tool::Codex, true);
+    for (seconds, kind) in [(0, Kind::Prompt), (10, Kind::Failed), (60, Kind::Work)] {
+        tally.add(&mut thread, Record { at: 1_791_806_400_000 + seconds * 1000, kind });
+    }
+    let days = tally.finish();
+    let counts = &days.values().next().unwrap()[&Tool::Codex];
+    assert_eq!((counts.working_seconds, counts.turns, counts.interrupted_turns), (10, 0, 0));
+}

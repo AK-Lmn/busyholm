@@ -183,18 +183,25 @@ struct Message<'a> {
 struct TerminalError<'a> {
     #[serde(default, borrow)] codex_error_info: Option<&'a RawValue>,
 }
+enum Failure { Limit, Error(ErrorClass) }
 impl Message<'_> {
-    fn failure(&self) -> Option<ErrorClass> {
+    fn failure(&self) -> Option<Failure> {
         let error: TerminalError<'_> = serde_json::from_str(self.error?.get()).ok()?;
         let code = error.codex_error_info.and_then(|v| serde_json::from_str::<&str>(v.get()).ok());
-        Some(match code {
+        // The same set as CodexErrorInfo::is_usage_limit. A transient HTTP 429
+        // alone does not establish that the account has exhausted its allowance.
+        if matches!(code, Some("usage_limit_exceeded" | "api_key_spend_limit_exceeded" | "project_spend_limit_exceeded"
+            | "organization_spend_limit_exceeded" | "gateway_spend_limit_exceeded")) {
+            return Some(Failure::Limit);
+        }
+        Some(Failure::Error(match code {
             Some("unauthorized") => ErrorClass::Auth,
             Some("server_overloaded") => ErrorClass::Overloaded,
             Some("internal_server_error") => ErrorClass::ServerError,
             Some("model_not_found") => ErrorClass::ModelNotFound,
             Some("bad_request" | "invalid_prompt" | "context_window_exceeded") => ErrorClass::InvalidRequest,
             _ => ErrorClass::Unknown,
-        })
+        }))
     }
 }
 
@@ -296,14 +303,20 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
             let turn_id = usable_id(message.turn_id).map(|id| ctx.instance(Tool::Codex, &format!("turn:{}:{id}",session.instance)));
             let mut event = match message.kind {
                 MessageKind::Started => base(&session, EventKind::TurnStart, EventSource::Log, ctx, et),
-                MessageKind::Complete => {
-                    if let Some(class) = message.failure() {
+                MessageKind::Complete => match message.failure() {
+                    Some(Failure::Limit) => {
+                        let mut event = base(&session, EventKind::LimitHit, EventSource::Log, ctx, et);
+                        event.limit = Some(EventLimit { provider: collector::contracts::common::Provider::Codex,
+                            window: LimitWindow::Unknown, resets_at: None }); event
+                    },
+                    Some(Failure::Error(class)) => {
                         let mut event = base(&session, EventKind::Error, EventSource::Log, ctx, et);
                         event.detail = Some(EventDetail { error_class: Some(class), ..detail() }); event
-                    } else {
+                    },
+                    None => {
                         let mut event = base(&session, EventKind::TurnEnd, EventSource::Log, ctx, et);
                         stopped(&mut event, StopReason::EndTurn); event
-                    }
+                    },
                 },
                 MessageKind::Aborted => {
                     let mut event = base(&session, EventKind::TurnInterrupted, EventSource::Log, ctx, et);

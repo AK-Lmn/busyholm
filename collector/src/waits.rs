@@ -66,7 +66,7 @@ impl Waits {
         match e.kind {
             E::TurnStart if !hook=>{},
             // The end of another turn, such as one in the copied history of a resumed Codex session, answers nothing.
-            E::TurnEnd|E::TurnInterrupted|E::Error if self.agents.get(&e.instance).is_some_and(|a|a.is_of_other_turn(e))=>{},
+            E::TurnEnd|E::TurnInterrupted|E::Error|E::LimitHit if self.agents.get(&e.instance).is_some_and(|a|a.is_of_other_turn(e))=>{},
             E::TurnStart|E::TurnEnd|E::TurnInterrupted|E::Error|E::LimitHit|E::SessionEnd=>{self.agents.remove(&e.instance);},
             E::Answered if e.source==EventSource::Registry=>{self.agents.remove(&e.instance);},
             E::Heartbeat if hook=>if let Some(id)=id {self.agent(&e.instance).start(id,name,mono);},

@@ -349,7 +349,7 @@ impl Collector {
             _=>{}
         }
         let turn_key=e.turn_id.as_ref().map(|t|(e.root_id.clone(),e.instance.clone(),t.clone()));
-        let codex_failure=e.agent==Tool::Codex&&e.source==EventSource::Log&&e.kind==E::Error;
+        let codex_failure=e.agent==Tool::Codex&&e.source==EventSource::Log&&e.turn_id.is_some()&&matches!(e.kind,E::Error|E::LimitHit);
         if turn_key.as_ref().is_some_and(|k|self.completed.contains_key(k))&&(codex_failure||matches!(e.kind,E::TurnStart|E::TurnEnd|E::TurnInterrupted)) {self.rejected+=1;return Ok(self.emit(Vec::new()));}
         let request_key=e.request_id.as_ref().map(|r|(e.root_id.clone(),e.instance.clone(),r.clone()));
         if request_key.as_ref().is_some_and(|k|self.answered.contains_key(k))&&matches!(e.kind,E::NeedsPermission|E::NeedsAnswer|E::Answered|E::ToolEnd) {self.rejected+=1;return Ok(self.emit(Vec::new()));}
@@ -380,12 +380,15 @@ impl Collector {
         // Codex reports the terminal failure in the rollout, even immediately after a prompt
         // hook. Only a matching turn may override fresh hooks. A copied older turn cannot.
         let same_turn=e.turn_id.is_some()&&e.turn_id==i.view.turn_id;
-        if codex_failure&&e.turn_id.is_some()&&i.view.turn_id.is_some()&&!same_turn
+        if codex_failure&&i.view.turn_id.is_some()&&!same_turn
             &&(i.turn_started.is_some()||i.view.state==S::NeedsYou) {
             self.rejected+=1;return Ok(self.emit(moments));
         }
         if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!closes_alert&&!(codex_failure&&same_turn) {
             self.rejected+=1;return Ok(self.emit(moments));
+        }
+        if codex_failure {
+            if let Some(key)=turn_key.clone() {self.completed.insert(key,mono);}
         }
         if !matches!(e.source,EventSource::Process) {i.last_activity=mono;}
         i.authority=(rank(&e),mono);i.view.host=e.host;
@@ -495,7 +498,6 @@ impl Collector {
                 }
             }
             E::Error=> {
-                if codex_failure {if let Some(key)=turn_key {self.completed.insert(key,mono);}}
                 if i.view.state!=S::Error {moments.push(notice(M::Error,wall,Some(i)));if main{self.ledger.count(e.agent,wall,Counter::Errors);}}
                 i.error_pending=true;i.turn_started=None;i.codex_open=false;i.registry_busy=false;i.state(S::Error,wall,mono,e.confidence);
             }
