@@ -251,3 +251,52 @@ fn async_messages_do_not_block_and_a_permission_can_outlast_a_question() {
     assert_eq!(run.hook("PostToolUse", question_hook(true)), AgentState::NeedsYou);
     assert_eq!(run.tool("PostToolUse", "parallel"), AgentState::Working);
 }
+
+/// The rollout stream can begin after the function_call record (a tail window starts at the last
+/// 65,536 bytes, collector-codex/src/tail.rs). The output of an OPEN question must still close it
+/// with the same call id, because the id is the correlation id and no function name is needed (review Must 1).
+#[test]
+fn output_of_open_question_closes_it_even_when_stream_missed_call() {
+    let mut run = Run::new();
+    assert_eq!(run.hook("PreToolUse", question_hook(false)), AgentState::NeedsYou);
+    assert!(run.adapter.waiting());
+    // Only the output is read; the stream never saw the function_call record for this call id.
+    let output = json!({"type": "function_call_output", "call_id": "call_question",
+        "output": "request_user_input requires non-empty options for every question"});
+    assert_eq!(run.log("response_item", output), AgentState::Working,
+        "the output of an open question was ignored because the stream missed its function_call record");
+    assert!(!run.adapter.waiting());
+}
+
+/// The same hole when the output is read BEFORE the late opening hook: neither Waits nor the collector
+/// may learn the id too late, or the hook opens an unclosable question (review Must 1).
+#[test]
+fn output_before_late_hook_closes_it_even_when_stream_missed_call() {
+    let mut run = Run::new();
+    // The stream began after the function_call record; the output arrives before the opening hook.
+    let output = json!({"type": "function_call_output", "call_id": "call_question",
+        "output": "request_user_input requires non-empty options for every question"});
+    run.log("response_item", output);
+    // The late opening hook for the same call id must be dropped, not raise a false question.
+    assert_eq!(run.hook("PreToolUse", question_hook(false)), AgentState::Working,
+        "the late opening hook raised a false question");
+    assert!(!run.adapter.waiting(), "the adapter still waits for an answer nobody will give");
+}
+
+/// An ordinary tool output whose call the stream SAW must stay silent: it fills no answered-id
+/// memory and changes no state, even while a question is open (review Must 1 constraint).
+#[test]
+fn output_of_seen_ordinary_call_stays_silent_while_a_question_is_open() {
+    let mut run = Run::new();
+    assert_eq!(run.hook("PreToolUse", question_hook(false)), AgentState::NeedsYou);
+    // The stream saw this ordinary call's function_call record.
+    run.log("response_item", json!({"type": "function_call", "name": "Bash", "call_id": "call_other"}));
+    let output = json!({"type": "function_call_output", "call_id": "call_other", "output": "done"});
+    assert_eq!(run.log("response_item", output), AgentState::NeedsYou,
+        "an ordinary tool output whose call was seen changed the open question");
+    assert!(run.adapter.waiting());
+    // A seen question call's output still closes the question.
+    run.log("response_item", json!({"type": "function_call", "name": "request_user_input", "call_id": "call_question"}));
+    let output = json!({"type": "function_call_output", "call_id": "call_question", "output": "answered"});
+    assert_eq!(run.log("response_item", output), AgentState::Working);
+}

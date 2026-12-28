@@ -41,6 +41,9 @@ pub struct RolloutStream {
     weekly: Option<EventUsage>,
     five_hour_at: Option<u64>,
     weekly_at: Option<u64>,
+    /// Call ids of every function_call record this stream has seen, newest last. Bounded; not persisted.
+    #[serde(skip)]
+    seen_calls: Vec<String>,
     /// Call ids whose function_call record named request_user_input, newest last. Bounded; not persisted.
     #[serde(skip)]
     question_calls: Vec<String>,
@@ -315,6 +318,12 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
             let item: ResponseItem<'_> = serde_json::from_str(envelope.payload?.get()).ok()?;
             let Some(call_id) = usable_id(item.call_id) else { return Some(Vec::new()); };
             if item.kind == Some("function_call") {
+                // Remember every call id this stream sees, so an output whose call record lies before
+                // the tail window can be told apart from an ordinary tool's output.
+                if !stream.seen_calls.iter().any(|id| id == call_id) {
+                    stream.seen_calls.push(call_id.to_string());
+                    while stream.seen_calls.len() > 64 { stream.seen_calls.remove(0); }
+                }
                 // Remember call ids of request_user_input calls so their outputs alone emit Answered.
                 if item.name == Some("request_user_input") {
                     if !stream.question_calls.iter().any(|id| id == call_id) {
@@ -326,7 +335,15 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
             }
             if item.kind != Some("function_call_output") { return Some(Vec::new()); }
             // Only a call the rollout named request_user_input emits Answered; other tools' outputs stay silent.
-            if !stream.question_calls.iter().any(|id| id == call_id) { return Some(Vec::new()); }
+            if !stream.question_calls.iter().any(|id| id == call_id) {
+                // An ordinary tool output whose call this stream saw changes nothing and is remembered nowhere.
+                if stream.seen_calls.iter().any(|id| id == call_id) { return Some(Vec::new()); }
+                // The stream began after this call's function_call record (a tail window can start mid file).
+                // Pass on the bare call id once, never the output text; only an open or later opening
+                // question with exactly this id may use it. Marking the call seen keeps a re-read silent.
+                stream.seen_calls.push(call_id.to_string());
+                while stream.seen_calls.len() > 64 { stream.seen_calls.remove(0); }
+            }
             let mut event = base(&session, EventKind::Answered, EventSource::Log, ctx, et);
             event.request_id = Some(request_id(&session, call_id, ctx));
             Some(vec![event])

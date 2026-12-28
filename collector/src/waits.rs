@@ -79,7 +79,12 @@ impl Waits {
             E::NeedsPermission|E::NeedsAnswer if hook&&e.confidence==Confidence::Exact=>{
                 // A log Answered for this exact id already arrived: the opening hook is a late copy.
                 if e.kind==E::NeedsAnswer&&e.request_id.as_ref().is_some_and(|r|self.answered_ids.contains(r)) {
-                    if let Some(id)=e.request_id.clone() {self.agent(&e.instance).start(id,name,mono);}
+                    if let Some(id)=e.request_id.clone() {
+                        let agent=self.agent(&e.instance);
+                        agent.start(id.clone(),name,mono);
+                        // The recorded output already ended this call: it must not stay open for later requests.
+                        if let Some(tool)=agent.tools.iter_mut().find(|t|t.id==id) {tool.ended=true;}
+                    }
                     e.kind=E::Heartbeat;e.request_id=None;e.detail=None;
                     return;
                 }
