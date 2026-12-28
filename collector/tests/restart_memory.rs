@@ -2,7 +2,7 @@
 //! must remember which turns failed and which turn is current, so a copied old failure can
 //! neither repaint the session nor count twice. Synthetic ids only; no content anywhere.
 use std::sync::Arc;
-use collector::{Collector,FakeClock,CollectorOutput,contracts::{AgentEvent,common::Tool,agent_event::EventSource,snapshot::AgentState}};
+use collector::{Clock,Collector,FakeClock,contracts::{AgentEvent,common::Tool,agent_event::EventSource,snapshot::AgentState}};
 use serde_json::json;
 
 const BASE:u64=1791806400000;
@@ -36,7 +36,7 @@ fn restart_rebuild_remembers_a_failure_so_a_live_copy_cannot_count_it_again() {
     let clock=Arc::new(FakeClock::new(BASE));
     // Live runtime: a Codex turn starts and fails terminally.
     let mut live=Collector::new(clock.clone(),1);
-    let events=vec![
+    let events:Vec<AgentEvent>=vec![
         codex_hook("session_start",1,None),
         codex_hook("turn_start",1,Some(101)),
         codex_log("error",1,Some(101),Some(BASE+1000)),
@@ -67,7 +67,7 @@ fn copied_failure_after_a_restart_rebuild_cannot_repaint_the_current_turn() {
     let clock=Arc::new(FakeClock::new(BASE));
     // Live runtime: turn t1 ends, then turn t2 starts and is current.
     let mut live=Collector::new(clock.clone(),1);
-    let events=vec![
+    let events:Vec<AgentEvent>=vec![
         codex_hook("session_start",1,None),
         codex_hook("turn_start",1,Some(101)),
         codex_log("turn_end",1,Some(101),Some(BASE+1000)),
@@ -92,7 +92,7 @@ fn copied_failure_after_a_restart_rebuild_cannot_repaint_the_current_turn() {
 #[test]
 fn a_real_failure_of_the_current_turn_is_shown_after_a_restart() {
     let clock=Arc::new(FakeClock::new(BASE));
-    let events=vec![
+    let events:Vec<AgentEvent>=vec![
         codex_hook("session_start",1,None),
         codex_hook("turn_start",1,Some(101)),
         codex_log("turn_end",1,Some(101),Some(BASE+1000)),
@@ -112,7 +112,7 @@ fn a_real_failure_of_the_current_turn_is_shown_after_a_restart() {
 #[test]
 fn a_replayed_failure_after_restart_and_fade_is_still_one_error() {
     let clock=Arc::new(FakeClock::new(BASE));
-    let events=vec![
+    let events:Vec<AgentEvent>=vec![
         codex_hook("session_start",1,None),
         codex_hook("turn_start",1,Some(101)),
         codex_log("error",1,Some(101),Some(BASE+1000)),
@@ -138,7 +138,7 @@ fn a_replayed_failure_after_restart_and_fade_is_still_one_error() {
 #[test]
 fn a_stop_hook_end_does_not_block_the_first_real_failure_after_a_restart() {
     let clock=Arc::new(FakeClock::new(BASE));
-    let events=vec![
+    let events:Vec<AgentEvent>=vec![
         codex_hook("session_start",1,None),
         codex_hook("turn_start",1,Some(101)),
         codex_hook("turn_end",1,Some(101)),
@@ -164,7 +164,7 @@ fn random_orders_restart_at_any_point_gives_the_same_state() {
         let clock=Arc::new(FakeClock::new(BASE));
         // Generate a random sequence of codex events.
         let n=5+next()%20;
-        let mut events=Vec::new();
+        let mut events:Vec<AgentEvent>=Vec::new();
         let mut turn_counter=100u64;
         let mut current_turn:Option<u64>=None;
         for i in 0..n {
