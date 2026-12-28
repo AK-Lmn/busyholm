@@ -303,6 +303,19 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
             event.turn_id = turn_id;
             Some(vec![event])
         },
+        EnvelopeKind::ResponseItem => {
+            // A failed request_user_input call records a function_call_output but no PostToolUse hook
+            // (codex-rs/core/src/tools/registry.rs returns no post payload for an unsuccessful result).
+            // The durable output for the exact call id closes the pending question. Only the type and
+            // the call id are read; the output body is never parsed.
+            let Some(session) = stream.session.clone() else { return Some(Vec::new()); };
+            let item: ResponseItem<'_> = serde_json::from_str(envelope.payload?.get()).ok()?;
+            if item.kind != Some("function_call_output") { return Some(Vec::new()); }
+            let Some(call_id) = usable_id(item.call_id) else { return Some(Vec::new()); };
+            let mut event = base(&session, EventKind::Answered, EventSource::Log, ctx, et);
+            event.request_id = Some(request_id(&session, call_id, ctx));
+            Some(vec![event])
+        },
         _ => Some(Vec::new()),
     }
 }
@@ -402,6 +415,13 @@ struct Item<'a> {
     /// The id of the call, the same as `tool_use_id` in its hooks.
     #[serde(default, borrow)] id: Option<&'a str>,
     #[serde(default, borrow)] tool: Option<&'a str>,
+}
+
+/// A rollout response item. Only the type and the call id are read; the output body is never parsed.
+#[derive(Deserialize)]
+struct ResponseItem<'a> {
+    #[serde(rename = "type", default, borrow)] kind: Option<&'a str>,
+    #[serde(default, borrow)] call_id: Option<&'a str>,
 }
 
 #[derive(Deserialize)]

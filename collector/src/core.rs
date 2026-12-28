@@ -376,7 +376,10 @@ impl Collector {
         // stopped. The registry says it once, so an answer that is newer than the alert counts right away.
         let closes_alert=i.view.state==S::NeedsYou&&e.source==EventSource::Registry
             &&matches!(e.kind,E::Answered|E::TurnInterrupted)&&e.et.is_some_and(|at|at>i.alert_at);
-        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!closes_alert {
+        // A rollout function_call_output for the exact call id closes a question a hook opened; the
+        // durable log record must not be rejected behind the hook's fresh authority (review Q1).
+        let log_answers=i.view.state==S::NeedsYou&&e.source==EventSource::Log&&e.kind==E::Answered&&e.request_id.is_some();
+        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!closes_alert&&!log_answers {
             self.rejected+=1;return Ok(self.emit(moments));
         }
         if !matches!(e.source,EventSource::Process) {i.last_activity=mono;}

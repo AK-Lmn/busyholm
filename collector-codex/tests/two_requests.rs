@@ -184,6 +184,40 @@ fn later_parallel_work_cannot_dismiss_a_question_and_a_stop_can() {
     assert!(!run.adapter.waiting());
 }
 
+/// A request_user_input call that fails before PostToolUse (invalid arguments, a hook veto, a root-only
+/// rejection, cancellation) records a function_call_output in the rollout but no PostToolUse hook
+/// (codex-rs/core/src/tools/registry.rs returns no post payload for an unsuccessful result). The durable
+/// output for the exact call id must close the pending question (review Q1).
+#[test]
+fn a_failed_question_call_closes_the_question_when_the_rollout_records_its_output() {
+    let mut run = Run::new();
+    // The question is asked with empty options, which the handler rejects before prompting.
+    let mut hook = question_hook(false);
+    hook["tool_input"] = json!({"questions": [{"id": "theme", "header": "Theme", "question": "Which theme?", "options": []}]});
+    assert_eq!(run.hook("PreToolUse", hook), AgentState::NeedsYou);
+    assert!(run.adapter.waiting());
+    // The rollout records the failed call's output. Only the type and call id are read, never the body.
+    let output = json!({"type": "function_call_output", "call_id": "call_question",
+        "output": "request_user_input requires non-empty options for every question"});
+    assert_eq!(run.log("response_item", output), AgentState::Working);
+    assert!(!run.adapter.waiting());
+}
+
+/// A function_call_output for a different call id must not close the pending question (review Q1:
+/// exact id matching is kept so unrelated parallel results cannot clear the question).
+#[test]
+fn a_function_call_output_for_another_call_id_keeps_the_question_open() {
+    let mut run = Run::new();
+    assert_eq!(run.hook("PreToolUse", question_hook(false)), AgentState::NeedsYou);
+    let output = json!({"type": "function_call_output", "call_id": "call_other", "output": "done"});
+    assert_eq!(run.log("response_item", output), AgentState::NeedsYou);
+    assert!(run.adapter.waiting());
+    // The matching output still closes it.
+    let output = json!({"type": "function_call_output", "call_id": "call_question", "output": "answered"});
+    assert_eq!(run.log("response_item", output), AgentState::Working);
+    assert!(!run.adapter.waiting());
+}
+
 #[test]
 fn async_messages_do_not_block_and_a_permission_can_outlast_a_question() {
     let mut run = Run::new();
