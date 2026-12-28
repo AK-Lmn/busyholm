@@ -78,8 +78,7 @@ fn rank(e:&AgentEvent)->u8 {
     match e.source {EventSource::Hook|EventSource::Plugin if e.confidence==Confidence::Exact=>4,
         EventSource::Registry|EventSource::Poll=>3,EventSource::Log|EventSource::Hook|EventSource::Plugin=>2,EventSource::Process=>1}
 }
-/// A Codex terminal failure reported from the rollout log. Shared by the live path and the
-/// restart rebuild so the detection and the memory it writes cannot drift apart (review Musts 1, 2).
+/// A turn that Codex itself records as failed, with the id of the turn.
 fn is_codex_failure(e:&AgentEvent)->bool {
     e.agent==Tool::Codex&&e.source==EventSource::Log&&e.turn_id.is_some()&&matches!(e.kind,E::Error|E::LimitHit)
 }
@@ -577,35 +576,13 @@ impl Collector {
             if e.kind==E::SessionEnd&&!self.instances.contains_key(&e.instance) {self.remove(&e.instance);continue;}
             self.place_parent(&e,wall,mono)?;
             self.ensure(&e,wall,mono,false)?;self.adopt_parent(&e,wall,mono)?;let i=self.instances.get_mut(&e.instance).unwrap();
-            // Rebuild the same turn memory the live path writes, in event order (review Musts 1 and 2):
-            // the current turn id moves forward on a turn start, a Codex terminal failure is remembered
-            // in `completed` and `failed` before it is announced, a finished turn in `completed`, and an
-            // answered request in `answered`. Without this a restart forgets which turns failed and which
-            // turn is current, so a copied old failure repaints and counts again.
-            if e.kind==E::TurnStart {
-                i.view.turn_id=e.turn_id.clone().or(i.view.turn_id.clone());
-            }
+            // The current turn and its failures, as the live path keeps them: a copy of an old failure must not show or
+            // count again after a restart. A normal end is not remembered here: a Stop hook that was blocked looks the
+            // same, and the real end of that turn has to get through.
+            if e.kind==E::TurnStart&&e.turn_id.is_some() {i.view.turn_id=e.turn_id.clone();}
             if is_codex_failure(&e) {
-                if let Some(t)=e.turn_id.as_ref() {
-                    let key=(e.root_id.clone(),e.instance.clone(),t.clone());
-                    self.completed.insert(key.clone(),mono);
-                    self.failed.insert(key,mono);
-                }
-            } else if matches!(e.kind,E::TurnEnd|E::TurnInterrupted) {
-                if let Some(t)=e.turn_id.as_ref() {
-                    self.completed.insert((e.root_id.clone(),e.instance.clone(),t.clone()),mono);
-                }
-                // The end of a turn that was waiting on a request answers it (the live path does this too).
-                if i.view.state==S::NeedsYou {
-                    if let Some(r)=i.view.request_id.as_ref() {
-                        self.answered.insert((e.root_id.clone(),e.instance.clone(),r.clone()),mono);
-                    }
-                }
-            }
-            if matches!(e.kind,E::Answered|E::ToolEnd) {
-                if let Some(r)=e.request_id.as_ref().or(i.view.request_id.as_ref()) {
-                    self.answered.insert((e.root_id.clone(),e.instance.clone(),r.clone()),mono);
-                }
+                let key=(e.root_id.clone(),e.instance.clone(),e.turn_id.clone().unwrap());
+                self.completed.insert(key.clone(),mono);self.failed.insert(key,mono);
             }
             let at=e.et.unwrap_or(e.t);
             // An alert (restored from disk or raised earlier) stays until newer, relevant evidence closes it: an

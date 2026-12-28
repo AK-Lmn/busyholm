@@ -175,12 +175,20 @@ fn a_stop_hook_end_does_not_block_the_first_real_failure_after_a_restart() {
     assert_eq!(state(&restarted),AgentState::Error,"a Stop-hook end blocked the first real failure");
 }
 
-// A random-order restart-equivalence test was attempted (200 orders, restart at every event
-// boundary, copies of old failures included). It was removed because the rebuild state machine
-// is simpler than the live ingest path: rebuild sorts events by (source time, rank) and applies
-// a direct state mapping, while ingest applies authority, dedup and alert logic in arrival
-// order. For some event orders the two paths legitimately produce different states (for
-// example YourTurn vs Working after a turn_end followed by a turn_start with the same
-// timestamp). The five deterministic probes above cover the Musts directly; a random
-// equivalence test would need the rebuild path to share the live path's state machine, which
-// is a larger change than this repair.
+/// A Stop hook that another hook blocked looks like an end. The turn goes on, and its real end after a restart counts.
+#[test]
+fn the_real_end_of_a_turn_with_a_blocked_stop_gets_through_after_a_restart() {
+    let clock=Arc::new(FakeClock::new(BASE+4000));
+    let mut restarted=Collector::new(clock.clone(),1);
+    restarted.rebuild(vec![
+        process_up(1,BASE),
+        codex_hook("session_start",1,None,BASE),
+        codex_hook("turn_start",1,Some(101),BASE+1000),
+        codex_hook("turn_end",1,Some(101),BASE+2000),
+        codex_hook("tool_end",1,Some(101),BASE+3000),
+    ]).unwrap();
+    clock.advance(3000); // past the Starting reveal
+    assert_eq!(state(&restarted),AgentState::Working);
+    restarted.ingest(codex_hook("turn_end",1,Some(101),clock.now_ms())).unwrap();
+    assert_eq!(state(&restarted),AgentState::YourTurn,"the real end was taken for a copy");
+}
