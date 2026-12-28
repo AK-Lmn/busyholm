@@ -6,6 +6,13 @@ use busyholm_contracts::{ledger::{Backfill,LedgerDays},AgentEvent,Ledger,Snapsho
     moment::MomentKind as M,pending_alerts::{PendingAlerts,PendingAlert}};
 use crate::{Clock,CollectorOutput,UsageStore,ledger::{LedgerStore,Counter,Calendar,LocalCalendar},coverage::{CoverageEntry,CoverageFile,HOOK_GRACE_MS,MAX_ENTRIES,MISS_LIMIT}};
 use jiff::ToSpan;
+// A saved 0.1.8 Codex question may use the parent-scoped ID for this exact answer.
+fn matches_restored_codex_question(i:&Instance,e:&AgentEvent)->bool {
+    i.restored&&i.view.reason==Some(NeedsYouReason::Question)&&i.view.root_id==e.root_id
+        &&e.detail.as_ref().and_then(|d|d.legacy_codex_request.as_ref())
+            .is_some_and(|legacy|i.view.request_id.as_ref()==Some(legacy))
+}
+
 const FRESH:u64=5000;
 const QUIET:u64=1800000;
 // A Claude permission notification comes about 6 s after the request. Within 2 s of the turn end it can
@@ -501,7 +508,7 @@ impl Collector {
         // A tool result answers a keyed request only with the same id: an idless one may be a parallel tool's (r1
         // H4c, at the collector boundary for every adapter). An unkeyed alert, a new prompt or an inferred answer
         // without an id still close it.
-        let matched_request=i.view.request_id.is_none()||e.request_id==i.view.request_id||(e.request_id.is_none()&&e.kind!=E::ToolEnd);
+        let matched_request=i.view.request_id.is_none()||e.request_id==i.view.request_id||matches_restored_codex_question(i,&e)||(e.request_id.is_none()&&e.kind!=E::ToolEnd);
         if answering&&matched_request {
             let mut m=notice(M::Answered,wall,Some(i));m.request_id=i.view.request_id.clone().or(e.request_id.clone());
             if i.waiting_earned&&i.waiting_at.is_some_and(|at|mono.saturating_sub(at)<=60000) {self.quick=self.quick.saturating_add(1);}
@@ -669,7 +676,7 @@ impl Collector {
             // An alert (restored from disk or raised earlier) stays until newer, relevant evidence closes it: an
             // observation from before it, or a tool result for another request, says nothing about it (r1 H3).
             if i.view.state==S::NeedsYou {
-                let other_request=i.view.request_id.is_some()&&e.request_id!=i.view.request_id
+                let other_request=i.view.request_id.is_some()&&e.request_id!=i.view.request_id&&!matches_restored_codex_question(i,&e)
                     &&(e.kind==E::ToolEnd||(e.kind==E::Answered&&e.request_id.is_some()));
                 if at<=i.alert_at||other_request {continue;}
             }

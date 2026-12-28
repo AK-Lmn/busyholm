@@ -1,6 +1,6 @@
 {
   "collector/src/receiver.rs": {
-    "sha256": "4e35377bf03f0bc725bd73d1ac984f8b58e1fd22657efeb44856e9e22b81e889",
+    "sha256": "61d6cacdac549904f2efd4a92c60a247081be31bbb9bdcf63408c5588eb35f6b",
     "reason": "literal IPv4 localhost tiny_http receiver"
   },
   "shim/src/net.rs": {

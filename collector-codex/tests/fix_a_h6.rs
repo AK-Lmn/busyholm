@@ -191,6 +191,65 @@ fn question_is_closed_by_its_answer(rig: &mut Rig, file: usize, root: &str, help
 }
 
 #[test]
+fn restored_questions_match_only_their_own_answer_in_both_id_formats() {
+    use collector::{Clock, contracts::snapshot::AgentState};
+
+    for legacy in [false, true] {
+        for replay_answer in [false, true] {
+            let mut rig = Rig::new();
+            let child = rig.ctx.instance(Tool::Codex, CHILD_RAW);
+            let scope = if legacy { rig.ctx.instance(Tool::Codex, PARENT_RAW) } else { child.clone() };
+            let saved_id = rig.ctx.instance(Tool::Codex, &format!("request:{scope}:ask1"));
+            let saved = json!({
+                "schema_version": 1, "privacy": {"containsText": false}, "saved_at": NOW,
+                "alerts": [{
+                    "agent": child, "tool": "codex", "host": "cli",
+                    "root_id": rig.adapter.root_id(&rig.ctx), "account_id": null,
+                    "session_id": rig.ctx.instance(Tool::Codex, PARENT_RAW),
+                    "request_id": saved_id, "reason": "question", "since": NOW,
+                    "last_confirmed_at": NOW,
+                }],
+            });
+            rig.core.restore_pending(serde_json::from_value(saved).unwrap()).unwrap();
+            let mut history = rig.adapter.decode_record(&mut rig.streams[0], &parent_meta(), &rig.ctx).unwrap();
+            history.extend(rig.adapter.decode_record(&mut rig.streams[1], &child_meta(), &rig.ctx).unwrap());
+            rig.core.rebuild(history).unwrap();
+
+            let waiting = |rig: &Rig| rig.core.snapshot().agents.into_iter()
+                .any(|a| a.id == child && a.state == AgentState::NeedsYou);
+            let output = |id: &str, timestamp| serde_json::to_vec(&json!({
+                "timestamp": timestamp, "type": "response_item",
+                "payload": {"type": "function_call_output", "call_id": id, "output": "x"},
+            })).unwrap();
+            rig.wait(SLOW_MS);
+            rig.hook(&serde_json::to_vec(&json!({
+                "hook_event_name": "PostToolUse", "session_id": PARENT_RAW, "agent_id": CHILD_RAW,
+                "tool_name": "shell_command", "tool_use_id": "parallel",
+            })).unwrap());
+            assert!(waiting(&rig), "a parallel tool result must leave the alert open");
+            let unrelated = output("another-question", rig.clock.now_ms());
+            if replay_answer {
+                let events = rig.adapter.decode_record(&mut rig.streams[1], &unrelated, &rig.ctx).unwrap();
+                rig.core.rebuild(events).unwrap();
+            } else {
+                rig.log(1, &unrelated);
+            }
+            assert!(waiting(&rig), "another question's answer must leave the alert open");
+
+            rig.wait(SLOW_MS);
+            let answer = output("ask1", rig.clock.now_ms());
+            if replay_answer {
+                let events = rig.adapter.decode_record(&mut rig.streams[1], &answer, &rig.ctx).unwrap();
+                rig.core.rebuild(events).unwrap();
+            } else {
+                rig.log(1, &answer);
+            }
+            assert!(!waiting(&rig), "legacy={legacy}, replay_answer={replay_answer}");
+        }
+    }
+}
+
+#[test]
 fn a_resumed_helper_reattaches_to_the_parent_named_by_a_live_hook() {
     let mut rig = Rig::new();
     let current_parent = "NEW-SYNTHETIC-PARENT";
