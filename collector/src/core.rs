@@ -54,6 +54,10 @@ impl Instance {
             S::Working=> {
                 if self.codex_open {deadlines.push((self.last_activity+1200000,Some(S::Unknown)));}
                 else if !self.registry_busy {deadlines.push((self.last_activity+90000,Some(S::YourTurn)));}
+                // The registry still claims a turn, no process was ever seen and a helper below waits for the
+                // user: without a clock-only exit this resident would show working for ever. Unknown, never a
+                // removal: remove() takes the waiting helper and its question with it.
+                else if self.alive!=Some(true)&&child_waiting {deadlines.push((self.last_activity+1200000,Some(S::Unknown)));}
             }
             S::YourTurn|S::Error=>deadlines.push((self.state_at+600000,Some(S::Idle))),
             _=>{}
