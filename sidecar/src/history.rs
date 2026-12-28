@@ -83,8 +83,8 @@ pub fn read(fsx: &Fsx, roots: &Roots, calendar: Arc<dyn Calendar>, until: &str, 
     if let Some(root) = &roots.codex_sessions {
         files.extend(rollouts(fsx, root).into_iter().map(|path| (Tool::Codex, true, path)));
     }
-    // A subagent's file can hold copies of the turns of its session, and the first copy counts. Codex names begin with
-    // the time and come sorted, so an origin is before its forks already.
+    // A subagent's file can hold copies of the turns of its session. The tally decides which copy counts when all
+    // files are read, so this order is not needed for that.
     files.sort_by_key(|(_, main, _)| !*main);
     let mut unread = 0;
     files.retain(|(_, _, path)| {

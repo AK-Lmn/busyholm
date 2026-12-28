@@ -196,17 +196,73 @@ fn a_subagents_copies_do_not_take_the_turns_of_the_session() {
 }
 
 #[test]
-fn a_codex_fork_does_not_take_the_turns_of_its_origin() {
-    let h = Home::new("fork");
-    let turn = |n: u32, id: &str| [codex(&format!("2026-10-11T09:{n:02}:00.000Z"), "task_started", id), codex(&format!("2026-10-11T09:{:02}:00.000Z", n + 1), "task_complete", id)];
-    let origin: Vec<String> = [header("2026-10-11T09:00:00.000Z", "")].into_iter().chain(turn(1, "t1")).chain(turn(3, "t2")).collect();
+fn a_codex_fork_does_not_take_the_turns_of_its_origin_in_either_file_order() {
+    for fork_first in [false, true] {
+        let h = Home::new(if fork_first { "fork-first" } else { "fork-second" });
+        let turn = |n: u32, id: &str| [codex(&format!("2026-10-11T09:{n:02}:00.000Z"), "task_started", id), codex(&format!("2026-10-11T09:{:02}:00.000Z", n + 1), "task_complete", id)];
+        let origin: Vec<String> = [header("2026-10-11T09:00:00.000Z", "")].into_iter().chain(turn(1, "t1")).chain(turn(3, "t2")).collect();
+        let mut fork = vec![header("2026-10-11T09:10:00.000Z", r#","parent_thread_id":"p""#)];
+        fork.extend(origin.iter().cloned().chain(turn(11, "own")));
+        // A clock that went backwards, a restored copy or a noncanonical name can put the fork first.
+        let (fork_name, origin_name) = if fork_first { ("rollout-a-fork.jsonl", "rollout-z-origin.jsonl") } else { ("rollout-z-fork.jsonl", "rollout-a-origin.jsonl") };
+        h.write(&format!("codex/sessions/2026/10/11/{fork_name}"), &fork);
+        h.write(&format!("codex/sessions/2026/10/11/{origin_name}"), &origin);
+        let [turns, _, _, _, sub] = numbers(&h.read(), "2026-10-11", Tool::Codex);
+        assert_eq!((turns, sub), (2, 1), "fork_first={fork_first}");
+    }
+}
+
+fn shuffled<T: Clone>(items: &[T], seed: u32) -> Vec<T> {
+    let mut out = items.to_vec();
+    let mut state = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    for i in (1..out.len()).rev() {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let j = (state as usize) % (i + 1);
+        out.swap(i, j);
+    }
+    out
+}
+
+#[test]
+fn seeded_codex_logs_count_once_in_any_file_order() {
+    let turn = |hour: u32, minute: u32, id: &str| [
+        codex(&format!("2026-10-11T{hour:02}:{minute:02}:00.000Z"), "task_started", id),
+        codex(&format!("2026-10-11T{hour:02}:{:02}:00.000Z", minute + 1), "token_count", ""),
+        codex(&format!("2026-10-11T{hour:02}:{:02}:00.000Z", minute + 3), "task_complete", id),
+    ];
+    let origin: Vec<String> = [header("2026-10-11T09:00:00.000Z", "")].into_iter().chain(turn(9, 1, "cx1")).chain(turn(9, 6, "cx2")).collect();
+    let independent: Vec<String> = [header("2026-10-11T10:00:00.000Z", "")].into_iter().chain(turn(10, 1, "cx4")).collect();
     let mut fork = vec![header("2026-10-11T09:10:00.000Z", r#","parent_thread_id":"p""#)];
-    fork.extend(origin.iter().cloned().chain(turn(11, "own")));
-    // The names start with the time a file was made, and a folder is read by name. Written in the other order here.
-    h.write("codex/sessions/2026/10/11/rollout-2026-10-11T09-10-00-aaaa.jsonl", &fork);
-    h.write("codex/sessions/2026/10/11/rollout-2026-10-11T09-00-00-bbbb.jsonl", &origin);
-    let [turns, _, _, _, sub] = numbers(&h.read(), "2026-10-11", Tool::Codex);
-    assert_eq!((turns, sub), (2, 1));
+    fork.extend(origin.iter().cloned().chain(turn(9, 20, "cx3")));
+    let main: Vec<String> = (0..2).flat_map(|i| [user(&format!("2026-10-10T1{i}:00:00.000Z")), answer(&format!("2026-10-10T1{i}:05:00.000Z"), &format!("cm{i}"), END)]).collect();
+    let mut aside = main.clone();
+    aside.extend([user("2026-10-10T13:00:00.000Z"), answer("2026-10-10T13:01:00.000Z", "cown", END)]);
+
+    let pieces = [("origin", origin), ("fork", fork), ("independent", independent)];
+    let write_home = |name: String, order: &[(&str, Vec<String>)]| {
+        let h = Home::new(&name);
+        h.write("claude/projects/-invented/s1.jsonl", &main);
+        h.write("claude/projects/-invented/s1/subagents/agent-copy.jsonl", &aside);
+        for (place, (label, lines)) in order.iter().enumerate() {
+            h.write(&format!("codex/sessions/2026/10/11/rollout-{place:02}-{label}.jsonl"), lines);
+        }
+        h
+    };
+    let once = write_home("seed-once".into(), &pieces).read();
+    let [turns, _, sessions, _, sub] = numbers(&once, "2026-10-11", Tool::Codex);
+    assert_eq!((turns, sessions, sub), (3, 2, 1), "the corpus itself is not empty");
+
+    for seed in 0..24 {
+        let order = shuffled(&pieces, seed);
+        let days = write_home(format!("seed-order-{seed}"), &order).read();
+        assert_eq!(days, once, "order seed {seed}");
+    }
+    for seed in 24..48 {
+        let twice: Vec<_> = pieces.iter().chain(pieces.iter()).cloned().collect();
+        let order = shuffled(&twice, seed);
+        let days = write_home(format!("seed-twice-{seed}"), &order).read();
+        assert_eq!(days, once, "twice seed {seed}");
+    }
 }
 
 #[test]
@@ -307,6 +363,23 @@ fn a_day_counted_live_and_today_are_never_imported() {
     assert!(core.import_history(days(&["2026-10-06", "2026-10-07", "2026-10-08", "2026-10-12"])));
     assert_eq!(core.ledger().backfill.as_ref().unwrap().days, days(&["2026-10-06", "2026-10-07"]));
     assert_eq!(core.ledger().days, old.days);
+}
+
+#[test]
+fn a_clock_behind_the_counted_days_cannot_write_the_import_into_their_past() {
+    let noon = 1_791_806_400_000; // 2026-10-12
+    let clock = Arc::new(FakeClock::new(noon));
+    clock.set_wall(noon - 3 * 86_400_000); // 2026-10-09, behind the counted 10th
+    let mut core = collector::Collector::with_calendar(clock, 7, Arc::new(FixedCalendar(0)));
+    let day = serde_json::json!({ "claude": { "turns": 5, "interrupted_turns": 0, "sessions": 1, "working_seconds": 60, "needs_you": 0, "errors": 0, "recovered": 0, "limit_hits": 0, "subagent_turns": 0 } });
+    let mut old = core.ledger().clone();
+    old.founded_day = "2026-10-01".into();
+    old.days = serde_json::from_value(serde_json::json!({ "2026-10-10": day.clone() })).unwrap();
+    core.load_ledger(old).unwrap();
+    let history: LedgerDays = serde_json::from_value(serde_json::json!({ "2026-10-05": day })).unwrap();
+    assert!(core.import_history(history));
+    let imported = core.ledger().backfill.as_ref().unwrap().imported_at;
+    assert_eq!(FixedCalendar(0).day(imported), "2026-10-11", "after the counted 10th, never inside it");
 }
 
 /// Memory does not grow with the files: a line is dropped before the next one is read.

@@ -40,7 +40,7 @@ test('Settings: off at first, says what it reads, shows how far it is, stops, an
   await p.evaluate(() => window.__fake.emit('bh:history', { state: 'nothing' }));
   await says(p, 'nothing was added');
   await p.evaluate(() => window.__fake.emit('bh:history', { state: 'nothing', unread: 1 }));
-  await says(p, 'nothing was added. 1 log could not be read.');
+  await says(p, 'No finished turn was found in the logs that could be read, so nothing was added. 1 log could not be read. Switch it on to try again.');
   await p.evaluate(() => window.__fake.emit('bh:history', { state: 'failed' }));
   await says(p, 'did not finish');
   await p.evaluate((w) => window.__fake.emit('bh:world-inputs', w), imported);
