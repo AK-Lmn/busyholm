@@ -21,7 +21,7 @@ use crate::pending::Draft;
 use crate::process::{may_be_claude, same_process_start, ProcInfo, ProcessTracker};
 use crate::registry::{parse_registry_entry, registry_file_pid, RegistryEntry, RegistryTracker};
 use crate::statusline::map_statusline;
-use crate::tailer::{tail_step, Start, TailState, BACKFILL_BYTES};
+use crate::tailer::{last_line_start, tail_step, Start, TailState, BACKFILL_BYTES};
 use crate::transcript::{FileRole, TranscriptReader};
 use crate::{Env, MapError, PendingEvent};
 
@@ -86,8 +86,8 @@ struct Directory {
 
 struct TailEntry {
     state: TailState,
-    /// How much of the end the first read takes.
-    backfill: u64,
+    /// Where the first read begins.
+    start: Start,
     role: FileRole,
     reader: TranscriptReader,
 }
@@ -372,12 +372,16 @@ impl ClaudeCore {
                     .and_then(|i| self.resume.remove(i)).map(|(_, entry)| entry);
                 let entry = saved.unwrap_or_else(|| TailEntry {
                     state: TailState::default(), role: role.clone(), reader: TranscriptReader::new(),
-                    backfill: match before {
-                        // What it gained, and the usual piece before it: the old end can be the middle of a line.
-                        Some((id, len)) if id == meta.id && len <= meta.len => meta.len - len + BACKFILL_BYTES,
-                        Some(_) => MAX_BACKFILL_BYTES, // another file, or cut: all of it is new
-                        None => BACKFILL_BYTES,
-                    }.min(MAX_BACKFILL_BYTES),
+                    start: match before {
+                        // From the line that was the last one then, so that nothing it gained is lost or read twice,
+                        // or the usual piece at the end when that is more.
+                        Some((id, len)) if id == meta.id && len <= meta.len => {
+                            let gained = last_line_start(&self.fsx, path, len).unwrap_or(len.saturating_sub(BACKFILL_BYTES));
+                            Start::At(gained.min(meta.len.saturating_sub(BACKFILL_BYTES)).max(meta.len.saturating_sub(MAX_BACKFILL_BYTES)))
+                        }
+                        Some(_) => Start::Tail(MAX_BACKFILL_BYTES), // another file, or cut: all of it is new
+                        None => Start::Tail(BACKFILL_BYTES),
+                    },
                 });
                 self.tails.insert(path.clone(), entry);
             }
@@ -458,7 +462,7 @@ impl ClaudeCore {
             let reader = &mut entry.reader;
             let bad_before = reader.stats.bad_lines;
             let role = entry.role.clone();
-            match tail_step(&self.fsx, &path, &mut entry.state, Start::Tail(entry.backfill), &mut |line| {
+            match tail_step(&self.fsx, &path, &mut entry.state, entry.start, &mut |line| {
                 events.extend(reader.on_line(line, &role, &env));
             }) {
                 Ok(o) => {

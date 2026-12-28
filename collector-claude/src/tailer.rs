@@ -31,6 +31,8 @@ pub enum Start {
     FromBeginning,
     /// Begin this many bytes before the end, aligned to the next line start.
     Tail(u64),
+    /// Begin at this byte, aligned to the next line start.
+    At(u64),
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -41,6 +43,15 @@ pub struct TailOutcome {
     pub skipped_oversize: u32,
     /// Bytes of an unfinished last line are waiting for the next step.
     pub partial_pending: bool,
+}
+
+/// Where the last line of the first `len` bytes begins: `len` itself after a finished line. `None` when that line is
+/// longer than the usual backfill, or the file cannot be read.
+pub fn last_line_start(fsx: &Fsx, path: &Path, len: u64) -> Option<u64> {
+    let from = len.saturating_sub(BACKFILL_BYTES);
+    let bytes = fsx.read_at(path, from, (len - from) as usize).ok()?;
+    let end = bytes.iter().rposition(|b| *b == b'\n').map(|k| from + k as u64 + 1);
+    end.or((from == 0).then_some(0))
 }
 
 /// Delivers every complete line since the last step to `on_line` (without the LF).
@@ -58,8 +69,12 @@ pub fn tail_step(
     match state.id {
         None => {
             state.id = Some(meta.id);
-            if let (Start::Tail(n), 0) = (start, state.offset) {
-                let off = meta.len.saturating_sub(n);
+            let off = match start {
+                Start::FromBeginning => 0,
+                Start::Tail(n) => meta.len.saturating_sub(n),
+                Start::At(n) => n.min(meta.len),
+            };
+            if state.offset == 0 {
                 if off > 0 {
                     let prev = fsx.read_at(path, off - 1, 1)?;
                     state.skipping = prev.first() != Some(&b'\n');

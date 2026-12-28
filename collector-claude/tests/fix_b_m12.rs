@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use busyholm_contracts::agent_event::EventKind;
-use collector_claude::adapter::{ClaudeConfig, ClaudeCore, ACTIVE_MS, DISCOVERY_MS, LIST_MS, OLD_PER_PASS};
+use collector_claude::adapter::{ClaudeConfig, ClaudeCore, ACTIVE_MS, DISCOVERY_MS, LIST_MS, MAX_RESUME_TAILS, OLD_PER_PASS};
 use collector_claude::fsx::Fsx;
 use serde_json::json;
 
@@ -166,6 +166,26 @@ fn an_old_session_that_goes_on_loses_nothing_while_it_waits_for_its_turn() {
         core.poll(NOW + pass * DISCOVERY_MS, &test_id);
     }
     assert_eq!(core.stats.bad_lines, 31 + 40, "every new line once, also the one that was half there");
+}
+
+#[test]
+fn a_session_that_goes_on_after_its_place_was_forgotten_is_not_read_twice() {
+    let scratch = Scratch::new("old-forgotten");
+    let paths: Vec<_> = (0..=MAX_RESUME_TAILS).map(|n| {
+        let path = scratch.join(&format!("projects/synthetic/was-{n:04}.jsonl"));
+        std::fs::write(&path, b"not-json\n").unwrap();
+        modified(&path, NOW);
+        path
+    }).collect();
+    let mut core = ClaudeCore::new(ClaudeConfig { root: scratch.path().into() }, Fsx::real());
+    core.poll(NOW + 1_000, &test_id);
+    assert_eq!(core.stats.bad_lines, paths.len() as u64);
+    // All go quiet. One place too many is remembered, so one is forgotten.
+    let stale = NOW + ACTIVE_MS + 2_000;
+    core.poll(stale, &test_id);
+    for path in &paths { append(path, format!("{}\n", "x".repeat(70_000)).as_bytes(), stale); }
+    for pass in 1..=3 { core.poll(stale + pass * DISCOVERY_MS, &test_id); }
+    assert_eq!(core.stats.bad_lines, 2 * paths.len() as u64, "the line each one gained, and no old line again");
 }
 
 #[test]
