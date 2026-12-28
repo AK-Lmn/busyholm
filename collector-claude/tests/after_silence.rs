@@ -209,3 +209,22 @@ fn registry_interruption_grace_uses_elapsed_time() {
         assert_eq!(poll(&mut run), [Some(idle_at)], "three seconds elapsed");
     }
 }
+
+/// Case 1 stays open. The common order this pins: a Stop a hook blocked, a permission request, the person
+/// refuses by hand within ten seconds (no PermissionDenied, no PostToolUse, no hook at all), and Claude goes
+/// on and finishes. That final Stop is the true end and the pane must show finished at once. This passes on
+/// main; a repair that drops a Stop while its request is still open (the way the rejected branch did) fails
+/// here, because no field tells a quick manual refusal from a rare late copy of the blocked Stop.
+#[test]
+fn n28_bus37_case_1_stays_open_a_final_stop_after_a_manual_refusal_ends_the_turn_at_once() {
+    let mut run = Run::new();
+    run.hook("Stop", json!({"prompt_id":"turn-a","stop_hook_active":false}));
+    run.tool("PreToolUse", "Bash", "tool-a");
+    assert_eq!(run.asks("Bash"), AgentState::NeedsYou);
+    // The refusal sends no event; the final Stop comes within ten seconds of the blocked one.
+    assert_eq!(
+        run.hook("Stop", json!({"prompt_id":"turn-a","stop_hook_active":false})),
+        AgentState::YourTurn,
+        "the real final Stop after a manual refusal was dropped"
+    );
+}
