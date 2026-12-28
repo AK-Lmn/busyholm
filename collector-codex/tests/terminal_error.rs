@@ -11,13 +11,13 @@ fn complete(turn: &str, info: Value) -> Value {
         "started_at":1791806400,"completed_at":1791806401,"duration_ms":1000})
 }
 
-struct Run { ctx: AdapterContext, core: Collector, adapter: CodexAdapter, stream: RolloutStream }
+struct Run { clock: Arc<FakeClock>, ctx: AdapterContext, core: Collector, adapter: CodexAdapter, stream: RolloutStream }
 
 impl Run {
     fn new() -> Self {
         let clock = Arc::new(FakeClock::new(1_791_806_401_000));
         let ctx = AdapterContext { clock: clock.clone(), identities: IdentityHasher::new(collector::private_io::random().unwrap()) };
-        let mut run = Self { ctx, core: Collector::new(clock, 1), adapter: CodexAdapter::new(), stream: RolloutStream::default() };
+        let mut run = Self { clock: clock.clone(), ctx, core: Collector::new(clock, 1), adapter: CodexAdapter::new(), stream: RolloutStream::default() };
         run.line("session_meta", json!({"id":"main","source":"cli"}));
         run
     }
@@ -28,10 +28,17 @@ impl Run {
             self.core.ingest(e).unwrap();
         }
     }
+    fn hook(&mut self, name: &str, mut body: Value) {
+        body["hook_event_name"] = json!(name);
+        body["session_id"] = json!("main");
+        for e in self.adapter.map_hook(&serde_json::to_vec(&body).unwrap(), &self.ctx).unwrap() { self.core.ingest(e).unwrap(); }
+    }
     fn prompt(&mut self, turn: &str) {
-        let hook = json!({"hook_event_name":"UserPromptSubmit","turn_id":turn,"session_id":"main",
-            "transcript_path":null,"cwd":"/invented","model":"example","permission_mode":"default","prompt":"hello"});
-        for e in self.adapter.map_hook(&serde_json::to_vec(&hook).unwrap(), &self.ctx).unwrap() { self.core.ingest(e).unwrap(); }
+        self.hook("UserPromptSubmit", json!({"turn_id":turn,
+            "transcript_path":null,"cwd":"/invented","model":"example","permission_mode":"default","prompt":"hello"}));
+    }
+    fn state(&self) -> AgentState {
+        self.core.snapshot().agents[0].state
     }
 }
 
@@ -98,6 +105,27 @@ fn explicit_usage_limits_stay_limited_and_stream_retries_are_not_terminal() {
     run.line("event_msg", complete("t1", json!("usage_limit_exceeded")));
     assert_eq!(run.core.snapshot().agents[0].state, AgentState::Limited);
     assert_eq!(run.core.snapshot().agents[0].limited_until, None);
+}
+
+/// A Stop hook is not authoritative: another hook can block it and Codex continues the same turn
+/// (codex-rs/core/src/session/turn.rs). When the rollout then records a terminal failure for that
+/// turn, the failure must supersede the hook-derived end and the turn must not count as finished
+/// (review F1).
+#[test]
+fn a_same_turn_failure_supersedes_a_stop_hook_end() {
+    let mut run = Run::new();
+    run.prompt("t1");
+    run.clock.advance(3_000); // past the Starting grace
+    run.hook("Stop", json!({"turn_id":"t1"}));
+    assert_eq!(run.state(), AgentState::YourTurn);
+    // Another hook blocked the stop; the turn continues with tool work.
+    run.hook("PreToolUse", json!({"turn_id":"t1","tool_name":"Bash","tool_use_id":"call_continued"}));
+    assert_eq!(run.state(), AgentState::YourTurn);
+    // The rollout records the terminal failure for the same turn.
+    run.line("event_msg", complete("t1", json!("unauthorized")));
+    assert_eq!(run.state(), AgentState::Error);
+    // The premature finished-turn credit from the Stop hook is taken back.
+    assert!(run.core.ledger().days.values().flat_map(|day| day.values()).all(|counts| counts.turns == 0));
 }
 
 #[test]
