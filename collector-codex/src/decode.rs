@@ -250,9 +250,9 @@ pub(crate) fn base(session: &Session, kind: EventKind, source: EventSource, ctx:
         detail: None, usage: None, limit: None, tokens_delta: None }
 }
 fn request_id(session: &Session, id: &str, ctx: &AdapterContext) -> String {
-    ctx.instance(Tool::Codex, &format!("request:{}:{id}",session.session_id))
+    ctx.instance(Tool::Codex, &format!("request:{}:{id}",session.instance))
 }
-fn detail() -> EventDetail { EventDetail { activity: None, error_class: None, notification: None, stop_reason: None, end_reason: None, resumed: false, codex_parent_hook: false } }
+fn detail() -> EventDetail { EventDetail { activity: None, error_class: None, notification: None, stop_reason: None, end_reason: None, resumed: false, codex_parent_hook: None } }
 /// The process of a thread is gone.
 pub(crate) fn gone(session: &Session, ctx: &AdapterContext) -> AgentEvent {
     let mut event = base(session, EventKind::SessionEnd, EventSource::Process, ctx, None);
@@ -553,8 +553,8 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
     // A thread the rollout already described keeps its parent and session id, so hook and log events agree. A turn
     // id is scoped by the thread itself: a hook can come before the rollout has told about a parent.
     let session = Session {
-        parent: if resumed || codex_parent_hook { parent } else { cached.map_or(parent, |s| s.parent.clone()) },
-        session_id: if resumed || codex_parent_hook { main } else { cached.map_or(main, |s| s.session_id.clone()) },
+        parent: if resumed { None } else { cached.map_or(parent, |s| s.parent.clone()) },
+        session_id: if resumed { main.clone() } else { cached.map_or_else(|| main.clone(), |s| s.session_id.clone()) },
         instance, host, root_id: root.into(), account_id,
     };
     // Codex keeps the bare hook name for this synchronous function. The async
@@ -592,7 +592,7 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
         },
         _ => {},
     }
-    if codex_parent_hook { event.detail.get_or_insert_with(detail).codex_parent_hook = true; }
+    if codex_parent_hook { event.detail.get_or_insert_with(detail).codex_parent_hook = Some(main); }
     waits.observe(&mut event, hook.tool_name.map(|name| Call { name: Some(name), id: call_id }), ctx.clock.monotonic_ms());
     validated(vec![event])
 }

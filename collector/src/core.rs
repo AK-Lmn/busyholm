@@ -276,8 +276,8 @@ impl Collector {
         let mut update=None;
         if e.detail.as_ref().is_some_and(|d|d.resumed) {
             update=Some(CodexRelationship::Standalone(e.instance.clone()));
-        } else if previous.is_some()&&e.detail.as_ref().is_some_and(|d|d.codex_parent_hook) {
-            if let Some(parent)=&e.parent {
+        } else if previous.is_some() {
+            if let Some(parent)=e.detail.as_ref().and_then(|d|d.codex_parent_hook.as_ref()) {
                 let mut ancestor=Some(parent.as_str());
                 let mut steps=0;
                 while let Some(id)=ancestor {

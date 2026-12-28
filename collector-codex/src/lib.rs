@@ -194,10 +194,19 @@ impl Adapter for CodexAdapter {
 
     fn map_hook(&mut self, body: &[u8], ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
         let root = self.root_id(ctx);
-        let events = decode::hook(body, ctx, &root, &self.sessions, &mut self.waits, &mut self.diagnostics)?;
-        for e in &events {
+        let mut events = decode::hook(body, ctx, &root, &self.sessions, &mut self.waits, &mut self.diagnostics)?;
+        for e in &mut events {
             let waits_for_user = matches!(e.kind, EventKind::NeedsPermission | EventKind::NeedsAnswer);
-            let explicit_relationship = e.detail.as_ref().is_some_and(|d| d.resumed || d.codex_parent_hook);
+            // The root in an ordinary helper hook does not identify its direct parent.
+            // Only change the cache if this adapter saw the explicit standalone resume.
+            let mut explicit_relationship = e.detail.as_ref().is_some_and(|d| d.resumed);
+            if self.hook_relationships.contains(&e.instance) {
+                if let Some(root) = e.detail.as_ref().and_then(|d| d.codex_parent_hook.as_ref()) {
+                    e.parent = Some(root.clone());
+                    e.session_id = e.parent.clone();
+                    explicit_relationship = true;
+                }
+            }
             if !waits_for_user && !explicit_relationship { continue; }
             let session = decode::Session {
                 instance: e.instance.clone(), parent: e.parent.clone(), host: e.host,

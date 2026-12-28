@@ -122,13 +122,13 @@ pub struct EventDetail {
     /// Internal evidence from the Codex adapter, never part of the wire contract.
     #[serde(skip)]
     pub resumed: bool,
-    /// The Codex hook explicitly named the helper and its parent.
+    /// Root named by a live Codex helper hook, independent of its known direct parent.
     #[serde(skip)]
-    pub codex_parent_hook: bool,
+    pub codex_parent_hook: Option<InstanceId>,
 }
 
 fn omit_detail(detail: &Option<EventDetail>) -> bool {
-    detail.as_ref().is_none_or(|d| (d.resumed || d.codex_parent_hook) && d.activity.is_none() && d.error_class.is_none()
+    detail.as_ref().is_none_or(|d| (d.resumed || d.codex_parent_hook.is_some()) && d.activity.is_none() && d.error_class.is_none()
         && d.notification.is_none() && d.stop_reason.is_none() && d.end_reason.is_none())
 }
 
@@ -285,7 +285,7 @@ impl Validate for AgentEvent {
                 || d.notification.is_some()
                 || d.stop_reason.is_some()
                 || d.end_reason.is_some()
-                || d.resumed || d.codex_parent_hook;
+                || d.resumed || d.codex_parent_hook.is_some();
             check::ensure(
                 !d.resumed || (kind == EventKind::SessionStart && self.agent == Tool::Codex
                     && self.source == EventSource::Hook && self.parent.is_none()
@@ -294,12 +294,14 @@ impl Validate for AgentEvent {
                 "only allowed on top-level Codex session start hooks",
             )?;
             check::ensure(any, "/detail", "must have at least 1 property; omit detail instead")?;
-            check::ensure(
-                !d.codex_parent_hook || (self.agent == Tool::Codex && self.source == EventSource::Hook
-                    && self.parent.is_some() && self.parent == self.session_id),
-                "/detail/codex_parent_hook",
-                "requires an explicit parent on a Codex hook",
-            )?;
+            if let Some(root) = &d.codex_parent_hook {
+                check::instance("/detail/codex_parent_hook", root)?;
+                check::ensure(
+                    self.agent == Tool::Codex && self.source == EventSource::Hook && root != &self.instance,
+                    "/detail/codex_parent_hook",
+                    "requires a distinct root on a Codex hook",
+                )?;
+            }
             check::ensure(
                 d.activity.is_none() || matches!(kind, EventKind::ToolEnd | EventKind::Heartbeat),
                 "/detail/activity",
