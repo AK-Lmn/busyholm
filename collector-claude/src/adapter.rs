@@ -15,13 +15,13 @@ use busyholm_contracts::common::Confidence;
 use serde_json::Value;
 
 use crate::dedup::Dedup;
-use crate::fsx::{self, Fsx};
+use crate::fsx::{self, DirItem, FileId, Fsx};
 use crate::hooks::{map_hook, request_of, text, MAX_BODY};
 use crate::pending::Draft;
 use crate::process::{may_be_claude, same_process_start, ProcInfo, ProcessTracker};
 use crate::registry::{parse_registry_entry, registry_file_pid, RegistryEntry, RegistryTracker};
 use crate::statusline::map_statusline;
-use crate::tailer::{tail_step, Start, TailState, BACKFILL_BYTES};
+use crate::tailer::{last_line_start, tail_step, Start, TailState, BACKFILL_BYTES};
 use crate::transcript::{FileRole, TranscriptReader};
 use crate::{Env, MapError, PendingEvent};
 
@@ -35,6 +35,17 @@ pub const ACTIVE_MS: u64 = 30 * 60 * 1000;
 /// Inactive tails retain offsets and parser state in this bounded FIFO. Older entries
 /// reattach through the usual 64 KiB backfill rather than retaining every past session.
 pub const MAX_RESUME_TAILS: usize = 128;
+/// Of the transcripts that have not changed for `ACTIVE_MS`, one discovery pass looks at this many and the next pass goes
+/// on from there: somebody who has used Claude Code for months has thousands, and asking for the time of each every
+/// `DISCOVERY_MS` was most of what an idle Busyholm cost. New files, files followed before and files of a registered
+/// session are looked at in every pass. With a very long history one pass takes more, so that a round never lasts longer
+/// than `LIST_MS`.
+pub const OLD_PER_PASS: usize = 256;
+/// What an old transcript gained while it waited for its turn is read from there on, up to this much.
+const MAX_BACKFILL_BYTES: u64 = 16 << 20;
+/// The folders are listed again when one of them has changed, and this often in any case.
+pub const LIST_MS: u64 = 60_000;
+const SETTLED_MS: u64 = 10_000;
 const REGISTRY_MAX_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone)]
@@ -75,43 +86,70 @@ struct Directory {
 
 struct TailEntry {
     state: TailState,
+    /// Where the first read begins.
+    start: Start,
     role: FileRole,
     reader: TranscriptReader,
 }
 
 /// The transcripts below a Claude data root, of sessions and of their subagents.
 pub fn transcripts(fsx: &Fsx, root: &Path) -> Vec<(PathBuf, FileRole)> {
-    let projects = root.join("projects");
-    let mut found: Vec<(PathBuf, FileRole)> = Vec::new();
-    let agent_files = |dir: &Path, out: &mut Vec<(PathBuf, FileRole)>| {
-        if let Ok(items) = fsx.read_dir(dir) {
-            for it in items.into_iter().filter(|i| i.is_file) {
-                if let Some(stem) = it.name.strip_suffix(".jsonl").and_then(|s| s.strip_prefix("agent-")) {
-                    out.push((dir.join(&it.name), FileRole::Subagent { agent_id: stem.to_string() }));
-                }
-            }
-        }
-    };
-    if let Ok(pdirs) = fsx.read_dir(&projects) {
-        for pd in pdirs.into_iter().filter(|i| i.is_dir) {
+    Listing::new(fsx, root, 0, 0).found
+}
+
+/// The transcripts, and every folder that was looked through with the time of its last change (`None`: not there).
+#[derive(Default)]
+struct Listing {
+    found: Vec<(PathBuf, FileRole)>,
+    folders: Vec<(PathBuf, Option<u64>)>,
+    /// Monotonic time until which unchanged folders mean an unchanged list.
+    until: u64,
+}
+
+impl Listing {
+    fn new(fsx: &Fsx, root: &Path, now_ms: u64, mono_ms: u64) -> Listing {
+        let mut l = Listing { until: mono_ms + LIST_MS, ..Listing::default() };
+        let projects = root.join("projects");
+        for pd in l.open(fsx, &projects, now_ms).into_iter().filter(|i| i.is_dir) {
             let pdir = projects.join(&pd.name);
-            let Ok(items) = fsx.read_dir(&pdir) else { continue };
-            for it in items {
+            for it in l.open(fsx, &pdir, now_ms) {
                 if it.is_file && it.name.ends_with(".jsonl") {
-                    found.push((pdir.join(&it.name), FileRole::Main));
+                    l.found.push((pdir.join(&it.name), FileRole::Main));
                 } else if it.is_dir {
                     let sub = pdir.join(&it.name).join("subagents");
-                    agent_files(&sub, &mut found);
-                    if let Ok(runs) = fsx.read_dir(&sub.join("workflows")) {
-                        for run in runs.into_iter().filter(|r| r.is_dir) {
-                            agent_files(&sub.join("workflows").join(&run.name), &mut found);
-                        }
+                    l.agent_files(fsx, &sub, now_ms);
+                    for run in l.open(fsx, &sub.join("workflows"), now_ms).into_iter().filter(|r| r.is_dir) {
+                        l.agent_files(fsx, &sub.join("workflows").join(&run.name), now_ms);
                     }
                 }
             }
         }
+        l
     }
-    found
+
+    fn agent_files(&mut self, fsx: &Fsx, dir: &Path, now_ms: u64) {
+        for it in self.open(fsx, dir, now_ms).into_iter().filter(|i| i.is_file) {
+            if let Some(stem) = it.name.strip_suffix(".jsonl").and_then(|s| s.strip_prefix("agent-")) {
+                self.found.push((dir.join(&it.name), FileRole::Subagent { agent_id: stem.to_string() }));
+            }
+        }
+    }
+
+    fn open(&mut self, fsx: &Fsx, dir: &Path, now_ms: u64) -> Vec<DirItem> {
+        let changed = fsx.metadata(dir).ok().map(|m| m.mtime_ms);
+        let items = fsx.read_dir(dir);
+        // Some disks count in whole seconds, so a folder that has just changed may change again unseen. The time of a
+        // linked folder is not the time of its files. And a folder that could not be read is tried again in the next pass.
+        if changed.map_or(items.is_ok(), |t| items.is_err() || now_ms < t.saturating_add(SETTLED_MS)) {
+            self.until = 0;
+        }
+        self.folders.push((dir.to_path_buf(), changed));
+        items.unwrap_or_default()
+    }
+
+    fn holds(&self, fsx: &Fsx, mono_ms: u64) -> bool {
+        mono_ms < self.until && self.folders.iter().all(|(dir, t)| fsx.metadata(dir).ok().map(|m| m.mtime_ms) == *t)
+    }
 }
 
 /// Everything except the identity hash source, so tests can drive it with a fake clock.
@@ -130,6 +168,11 @@ pub struct ClaudeCore {
     // Wall time for the event and monotonic time for the grace period.
     left_busy: HashMap<InstanceId, (u64, u64)>,
     last_discovery_mono: Option<u64>,
+    /// Transcripts found unchanged for `ACTIVE_MS`, which file it was and its length then, and where among them the
+    /// next pass goes on.
+    old: HashMap<PathBuf, (FileId, u64)>,
+    old_from: usize,
+    listing: Listing,
     procs: Option<Vec<ProcInfo>>,
 }
 
@@ -149,6 +192,9 @@ impl ClaudeCore {
             resume: VecDeque::new(),
             left_busy: HashMap::new(),
             last_discovery_mono: None,
+            old: HashMap::new(),
+            old_from: 0,
+            listing: Listing::default(),
             procs: None,
         }
     }
@@ -284,32 +330,63 @@ impl ClaudeCore {
         entries
     }
 
-    fn discover(&mut self, now_ms: u64) {
-        let found = transcripts(&self.fsx, &self.cfg.root);
-        let mut present = HashSet::new();
-        for (path, role) in found {
-            let Ok(meta) = self.fsx.metadata(&path) else { continue };
-            present.insert(path.clone());
+    fn discover(&mut self, now_ms: u64, mono_ms: u64, registered: &[RegistryEntry]) {
+        let mut listing = std::mem::take(&mut self.listing);
+        if !listing.holds(&self.fsx, mono_ms) {
+            listing = Listing::new(&self.fsx, &self.cfg.root, now_ms, mono_ms);
+            let present: HashSet<&PathBuf> = listing.found.iter().map(|(path, _)| path).collect();
+            self.old.retain(|path, _| present.contains(path));
+            self.tails.retain(|path, _| present.contains(path));
+            self.resume.retain(|(path, _)| present.contains(path));
+        }
+        let resumable: HashSet<&PathBuf> = self.resume.iter().map(|(path, _)| path).collect();
+        let per_pass = OLD_PER_PASS.max(self.old.len().div_ceil((LIST_MS / DISCOVERY_MS) as usize));
+        let turn = self.old_from..self.old_from + per_pass;
+        let mut old = 0;
+        let look: Vec<&(PathBuf, FileRole)> = listing.found.iter().filter(|(path, _)| {
+            let at_once = !self.old.contains_key(path) || resumable.contains(path)
+                || registered.iter().any(|e| path.file_stem().is_some_and(|stem| stem == e.session_id.as_str()));
+            old += usize::from(!at_once);
+            at_once || turn.contains(&(old - 1))
+        }).collect();
+        self.old_from = if turn.end < old { turn.end } else { 0 };
+        for (path, role) in look {
+            let Ok(meta) = self.fsx.metadata(path) else {
+                self.tails.remove(path);
+                self.resume.retain(|(p, _)| p != path);
+                continue;
+            };
             if now_ms.saturating_sub(meta.mtime_ms) > ACTIVE_MS {
-                if let Some(entry) = self.tails.remove(&path) {
-                    self.resume.push_back((path, entry));
+                self.old.insert(path.clone(), (meta.id, meta.len));
+                if let Some(entry) = self.tails.remove(path) {
+                    self.resume.push_back((path.clone(), entry));
                     if self.resume.len() > MAX_RESUME_TAILS {
                         self.resume.pop_front();
                     }
                 }
                 continue;
             }
-            if !self.tails.contains_key(&path) {
-                let saved = self.resume.iter().position(|(p, _)| p == &path)
+            let before = self.old.remove(path);
+            if !self.tails.contains_key(path) {
+                let saved = self.resume.iter().position(|(p, _)| p == path)
                     .and_then(|i| self.resume.remove(i)).map(|(_, entry)| entry);
                 let entry = saved.unwrap_or_else(|| TailEntry {
-                    state: TailState::default(), role, reader: TranscriptReader::new(),
+                    state: TailState::default(), role: role.clone(), reader: TranscriptReader::new(),
+                    start: match before {
+                        // From the line that was the last one then, so that nothing it gained is lost or read twice,
+                        // or the usual piece at the end when that is more.
+                        Some((id, len)) if id == meta.id && len <= meta.len => {
+                            let gained = last_line_start(&self.fsx, path, len).unwrap_or(len.saturating_sub(BACKFILL_BYTES));
+                            Start::At(gained.min(meta.len.saturating_sub(BACKFILL_BYTES)).max(meta.len.saturating_sub(MAX_BACKFILL_BYTES)))
+                        }
+                        Some(_) => Start::Tail(MAX_BACKFILL_BYTES), // another file, or cut: all of it is new
+                        None => Start::Tail(BACKFILL_BYTES),
+                    },
                 });
-                self.tails.insert(path, entry);
+                self.tails.insert(path.clone(), entry);
             }
         }
-        self.tails.retain(|p, _| present.contains(p));
-        self.resume.retain(|(p, _)| present.contains(p));
+        self.listing = listing;
     }
 
     fn cycle(&mut self, now_ms: u64, mono_ms: u64, id: &dyn Fn(&str) -> InstanceId, rebuild: bool) -> Vec<AgentEvent> {
@@ -368,7 +445,10 @@ impl ClaudeCore {
 
         // 3. Transcripts.
         if rebuild || self.last_discovery_mono.is_none_or(|t| mono_ms.saturating_sub(t) >= DISCOVERY_MS) {
-            self.discover(now_ms);
+            if rebuild {
+                self.listing = Listing::default();
+            }
+            self.discover(now_ms, mono_ms, &entries);
             self.last_discovery_mono = Some(mono_ms);
         }
         let mut events: Vec<PendingEvent> = Vec::new();
@@ -382,7 +462,7 @@ impl ClaudeCore {
             let reader = &mut entry.reader;
             let bad_before = reader.stats.bad_lines;
             let role = entry.role.clone();
-            match tail_step(&self.fsx, &path, &mut entry.state, Start::Tail(BACKFILL_BYTES), &mut |line| {
+            match tail_step(&self.fsx, &path, &mut entry.state, entry.start, &mut |line| {
                 events.extend(reader.on_line(line, &role, &env));
             }) {
                 Ok(o) => {

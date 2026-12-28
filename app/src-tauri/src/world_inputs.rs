@@ -3,6 +3,7 @@
 //! the SPEC 6.8 data folder, validates both against the contracts and hands pages
 //! `{ seed, ledger, choices }`. It never writes either file.
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use busyholm_contracts::{Choices, Ledger};
 use serde::Serialize;
@@ -50,6 +51,18 @@ pub fn stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
     Some((m.modified().ok()?, m.len()))
 }
 
+/// Every step of a working agent changes the ledger, mostly only its working time. That alone goes out this often: the page
+/// grows the whole island from it each time, and a few seconds more change nothing one can see.
+pub const TIME_ALONE: Duration = Duration::from_secs(20);
+
+/// The same inputs without the working time.
+fn without_time(w: &WorldInputs) -> WorldInputs {
+    let mut w = w.clone();
+    w.ledger.days.values_mut().flat_map(|tools| tools.values_mut()).for_each(|c| c.working_seconds = 0);
+    w.ledger.day_totals.iter_mut().flat_map(|days| days.values_mut()).for_each(|t| t.working_seconds = 0);
+    w
+}
+
 type Stamp = Option<(std::time::SystemTime, u64)>;
 
 /// What the core last knew and last sent. Ledgers arrive from the collector (its output, or its
@@ -59,13 +72,15 @@ pub struct Tracker {
     ledger: Option<Ledger>,
     choices: Choices,
     stamps: (Stamp, Stamp),
-    last_sent: Option<String>,
+    last_sent: Option<(WorldInputs, Instant)>,
+    /// Working time that has not gone out yet.
+    held: bool,
 }
 
 impl Tracker {
     pub fn new(dir: PathBuf) -> Self {
         let stamps = (stamp(&dir.join("ledger.json")), stamp(&dir.join("choices.json")));
-        Tracker { ledger: load_ledger(&dir), choices: load_choices(&dir), stamps, last_sent: None, dir }
+        Tracker { ledger: load_ledger(&dir), choices: load_choices(&dir), stamps, last_sent: None, held: false, dir }
     }
 
     pub fn current(&self) -> Option<WorldInputs> {
@@ -81,12 +96,13 @@ impl Tracker {
         self.choices = empty_choices();
         self.stamps = (None, None);
         self.last_sent = None;
+        self.held = false;
     }
 
-    /// Re-reads a file whose stamp changed. True when something was reloaded.
+    /// Re-reads a file whose stamp changed. True when something was reloaded or is still to be sent.
     pub fn refresh_files(&mut self) -> bool {
         let (ls, cs) = (stamp(&self.dir.join("ledger.json")), stamp(&self.dir.join("choices.json")));
-        let mut changed = false;
+        let mut changed = self.held;
         if ls != self.stamps.0 {
             self.stamps.0 = ls;
             let next = load_ledger(&self.dir);
@@ -103,14 +119,17 @@ impl Tracker {
         changed
     }
 
-    /// The inputs to send, when they differ from what was sent last.
-    pub fn take_if_changed(&mut self) -> Option<WorldInputs> {
+    /// The inputs to send, when they differ from what was sent last; at most every `TIME_ALONE` when only the working
+    /// time does.
+    pub fn take_if_changed(&mut self, now: Instant) -> Option<WorldInputs> {
         let w = self.current()?;
-        let key = serde_json::to_string(&w).ok()?;
-        if self.last_sent.as_deref() == Some(key.as_str()) {
-            return None;
+        if let Some((sent, at)) = &self.last_sent {
+            self.held = *sent != w && now.saturating_duration_since(*at) < TIME_ALONE && without_time(sent) == without_time(&w);
+            if self.held || *sent == w {
+                return None;
+            }
         }
-        self.last_sent = Some(key);
+        self.last_sent = Some((w.clone(), now));
         Some(w)
     }
 }
