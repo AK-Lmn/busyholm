@@ -8,20 +8,18 @@ use serde_json::json;
 const BASE:u64=1791806400000;
 fn hex(n:u64)->String {format!("{n:032x}")}
 
-/// A Codex event from the rollout log, optionally with a turn id and a source time.
-fn codex_log(kind:&str,id:u64,turn:Option<u64>,et:Option<u64>)->AgentEvent {
-    let mut v=json!({"v":1,"agent":"codex","instance":hex(id),"parent":null,"root_id":hex(3),
-        "account_id":null,"session_id":null,"turn_id":turn.map(hex),"request_id":null,"host":"cli",
-        "kind":kind,"source":"log","confidence":"exact","t":BASE});
-    if let Some(at)=et {v["et"]=json!(at);}
-    serde_json::from_value(v).unwrap()
-}
-
-/// A Codex hook event (prompt submit, stop).
-fn codex_hook(kind:&str,id:u64,turn:Option<u64>)->AgentEvent {
+/// A Codex event from the rollout log, with a turn id and a source time.
+fn codex_log(kind:&str,id:u64,turn:Option<u64>,at:u64)->AgentEvent {
     serde_json::from_value(json!({"v":1,"agent":"codex","instance":hex(id),"parent":null,"root_id":hex(3),
         "account_id":null,"session_id":null,"turn_id":turn.map(hex),"request_id":null,"host":"cli",
-        "kind":kind,"source":"hook","confidence":"exact","t":BASE})).unwrap()
+        "kind":kind,"source":"log","confidence":"exact","t":at,"et":at})).unwrap()
+}
+
+/// A Codex hook event (prompt submit, stop), at a wall time.
+fn codex_hook(kind:&str,id:u64,turn:Option<u64>,at:u64)->AgentEvent {
+    serde_json::from_value(json!({"v":1,"agent":"codex","instance":hex(id),"parent":null,"root_id":hex(3),
+        "account_id":null,"session_id":null,"turn_id":turn.map(hex),"request_id":null,"host":"cli",
+        "kind":kind,"source":"hook","confidence":"exact","t":at})).unwrap()
 }
 
 fn state(c:&Collector)->AgentState {c.snapshot().agents[0].state}
@@ -37,9 +35,9 @@ fn restart_rebuild_remembers_a_failure_so_a_live_copy_cannot_count_it_again() {
     // Live runtime: a Codex turn starts and fails terminally.
     let mut live=Collector::new(clock.clone(),1);
     let events:Vec<AgentEvent>=vec![
-        codex_hook("session_start",1,None),
-        codex_hook("turn_start",1,Some(101)),
-        codex_log("error",1,Some(101),Some(BASE+1000)),
+        codex_hook("session_start",1,None,BASE),
+        codex_hook("turn_start",1,Some(101),BASE+1000),
+        codex_log("error",1,Some(101),BASE+2000),
     ];
     for e in &events {live.ingest(e.clone()).unwrap();}
     assert_eq!(state(&live),AgentState::Error);
@@ -53,7 +51,7 @@ fn restart_rebuild_remembers_a_failure_so_a_live_copy_cannot_count_it_again() {
     clock.advance(601_000);restarted.tick();
     assert_eq!(state(&restarted),AgentState::Idle,"after rebuild and fade");
     // A copied failure of the same turn arrives read as live. It must not repaint or count again.
-    let copy=codex_log("error",1,Some(101),Some(clock.now_ms()));
+    let copy=codex_log("error",1,Some(101),clock.now_ms());
     restarted.ingest(copy).unwrap();
     assert_eq!(state(&restarted),AgentState::Idle,"a copied failure repainted the rebuilt session");
     assert_eq!(errors(&restarted),0,"a copied failure counted again after the restart");
@@ -68,10 +66,10 @@ fn copied_failure_after_a_restart_rebuild_cannot_repaint_the_current_turn() {
     // Live runtime: turn t1 ends, then turn t2 starts and is current.
     let mut live=Collector::new(clock.clone(),1);
     let events:Vec<AgentEvent>=vec![
-        codex_hook("session_start",1,None),
-        codex_hook("turn_start",1,Some(101)),
-        codex_log("turn_end",1,Some(101),Some(BASE+1000)),
-        codex_hook("turn_start",1,Some(102)),
+        codex_hook("session_start",1,None,BASE),
+        codex_hook("turn_start",1,Some(101),BASE+1000),
+        codex_log("turn_end",1,Some(101),BASE+2000),
+        codex_hook("turn_start",1,Some(102),BASE+3000),
     ];
     for e in &events {live.ingest(e.clone()).unwrap();}
     assert_eq!(state(&live),AgentState::Working);
@@ -82,7 +80,7 @@ fn copied_failure_after_a_restart_rebuild_cannot_repaint_the_current_turn() {
     // The rebuilt view must know the current turn is t2, not t1 or None.
     assert_eq!(turn_id(&restarted),Some(hex(102)),"rebuild did not advance the current turn id");
     // A copied failure from the older turn t1 arrives. The mismatched-turn guard must reject it.
-    let copy=codex_log("error",1,Some(101),Some(clock.now_ms()));
+    let copy=codex_log("error",1,Some(101),clock.now_ms());
     restarted.ingest(copy).unwrap();
     assert_eq!(state(&restarted),AgentState::Working,"a copied older failure repainted the current turn");
 }
@@ -93,16 +91,16 @@ fn copied_failure_after_a_restart_rebuild_cannot_repaint_the_current_turn() {
 fn a_real_failure_of_the_current_turn_is_shown_after_a_restart() {
     let clock=Arc::new(FakeClock::new(BASE));
     let events:Vec<AgentEvent>=vec![
-        codex_hook("session_start",1,None),
-        codex_hook("turn_start",1,Some(101)),
-        codex_log("turn_end",1,Some(101),Some(BASE+1000)),
-        codex_hook("turn_start",1,Some(102)),
+        codex_hook("session_start",1,None,BASE),
+        codex_hook("turn_start",1,Some(101),BASE+1000),
+        codex_log("turn_end",1,Some(101),BASE+2000),
+        codex_hook("turn_start",1,Some(102),BASE+3000),
     ];
     let mut restarted=Collector::new(clock.clone(),1);
     restarted.rebuild(events).unwrap();
     assert_eq!(state(&restarted),AgentState::Working);
     // A real failure of the CURRENT turn t2 arrives. It must show as Error.
-    let failure=codex_log("error",1,Some(102),Some(clock.now_ms()));
+    let failure=codex_log("error",1,Some(102),clock.now_ms());
     restarted.ingest(failure).unwrap();
     assert_eq!(state(&restarted),AgentState::Error,"a real failure of the current turn was hidden");
     assert_eq!(errors(&restarted),1);
@@ -113,9 +111,9 @@ fn a_real_failure_of_the_current_turn_is_shown_after_a_restart() {
 fn a_replayed_failure_after_restart_and_fade_is_still_one_error() {
     let clock=Arc::new(FakeClock::new(BASE));
     let events:Vec<AgentEvent>=vec![
-        codex_hook("session_start",1,None),
-        codex_hook("turn_start",1,Some(101)),
-        codex_log("error",1,Some(101),Some(BASE+1000)),
+        codex_hook("session_start",1,None,BASE),
+        codex_hook("turn_start",1,Some(101),BASE+1000),
+        codex_log("error",1,Some(101),BASE+2000),
     ];
     // First runtime: the failure shows and counts once.
     let mut first=Collector::new(clock.clone(),1);
@@ -128,7 +126,7 @@ fn a_replayed_failure_after_restart_and_fade_is_still_one_error() {
     second.rebuild(events).unwrap();
     clock.advance(601_000);second.tick();
     assert_eq!(state(&second),AgentState::Idle);
-    let replay=codex_log("error",1,Some(101),Some(clock.now_ms()));
+    let replay=codex_log("error",1,Some(101),clock.now_ms());
     second.ingest(replay).unwrap();
     assert_eq!(state(&second),AgentState::Idle,"a replayed failure repainted after restart and fade");
     assert_eq!(errors(&second),0,"a replayed failure counted again after restart");
@@ -139,15 +137,15 @@ fn a_replayed_failure_after_restart_and_fade_is_still_one_error() {
 fn a_stop_hook_end_does_not_block_the_first_real_failure_after_a_restart() {
     let clock=Arc::new(FakeClock::new(BASE));
     let events:Vec<AgentEvent>=vec![
-        codex_hook("session_start",1,None),
-        codex_hook("turn_start",1,Some(101)),
-        codex_hook("turn_end",1,Some(101)),
+        codex_hook("session_start",1,None,BASE),
+        codex_hook("turn_start",1,Some(101),BASE+1000),
+        codex_hook("turn_end",1,Some(101),BASE+2000),
     ];
     let mut restarted=Collector::new(clock.clone(),1);
     restarted.rebuild(events).unwrap();
     assert_eq!(state(&restarted),AgentState::YourTurn);
     // The rollout records a terminal failure for the same turn. It must supersede the Stop end.
-    let failure=codex_log("error",1,Some(101),Some(clock.now_ms()));
+    let failure=codex_log("error",1,Some(101),clock.now_ms());
     restarted.ingest(failure).unwrap();
     assert_eq!(state(&restarted),AgentState::Error,"a Stop-hook end blocked the first real failure");
 }
@@ -162,12 +160,13 @@ fn random_orders_restart_at_any_point_gives_the_same_state() {
     let mut next=||{rng^=rng<<13;rng^=rng>>7;rng^=rng<<17;rng};
     for case in 0..cases {
         let clock=Arc::new(FakeClock::new(BASE));
-        // Generate a random sequence of codex events.
+        // Generate a random sequence of codex events with increasing timestamps.
         let n=5+next()%20;
         let mut events:Vec<AgentEvent>=Vec::new();
         let mut turn_counter=100u64;
         let mut current_turn:Option<u64>=None;
         for i in 0..n {
+            let at=BASE+i as u64*1000;
             let kind_roll=next()%100;
             let kind=match kind_roll {
                 0..=19=>"session_start",
@@ -188,11 +187,10 @@ fn random_orders_restart_at_any_point_gives_the_same_state() {
                 _=>if next()%2==0{current_turn}else{None},
             };
             let request=if matches!(kind,"needs_permission"|"answered"|"tool_end")&&next()%2==0{Some(200+next()%10)}else{None};
-            let et=if source=="log"&&next()%2==0{Some(BASE+i as u64*1000)}else{None};
             let mut v=json!({"v":1,"agent":"codex","instance":hex(1),"parent":null,"root_id":hex(3),
                 "account_id":null,"session_id":null,"turn_id":turn.map(hex),"request_id":request.map(hex),
-                "host":"cli","kind":kind,"source":source,"confidence":"exact","t":BASE+i as u64*1000});
-            if let Some(at)=et {v["et"]=json!(at);}
+                "host":"cli","kind":kind,"source":source,"confidence":"exact","t":at});
+            if source=="log" {v["et"]=json!(at);}
             events.push(serde_json::from_value(v).unwrap());
         }
         // Run the full sequence live.
