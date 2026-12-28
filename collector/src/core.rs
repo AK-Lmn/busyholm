@@ -102,6 +102,10 @@ pub struct Collector {
     clock:Arc<dyn Clock>, instances:BTreeMap<String,Instance>, connectors:BTreeMap<(Tool,String),ToolStatus>,
     usage:UsageStore, ledger:LedgerStore, ordinals:BTreeMap<Tool,u16>,
     completed:BTreeMap<(String,String,String),u64>, answered:BTreeMap<(String,String,String),u64>,
+    /// Turn keys whose terminal failure was already shown, so a replay counts once even after the
+    /// Error or Limited state has faded to Idle. Kept apart from `completed`: a Stop-hook end of the
+    /// same turn must not block the first real failure that supersedes it.
+    failed:BTreeMap<(String,String,String),u64>,
     /// Instances whose end is known. A late event of a child must not put a finished parent back as a placeholder.
     ended:BTreeMap<String,u64>,
     last_accounted:u64,last_wall:u64,last_snapshot:Option<u64>,dirty:bool,quick:u32,invalid:u64,rejected:u64,
@@ -118,7 +122,7 @@ impl Collector {
     pub fn new(clock:Arc<dyn Clock>,seed:u32)->Self {Self::with_calendar(clock,seed,Arc::new(LocalCalendar))}
     pub fn with_calendar(clock:Arc<dyn Clock>,seed:u32,calendar:Arc<dyn Calendar>)->Self {
         let now=clock.now_ms(); let mono=clock.monotonic_ms();
-        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),ended:BTreeMap::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new()}
+        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),failed:BTreeMap::new(),ended:BTreeMap::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new()}
     }
     fn validate(&mut self,e:&AgentEvent)->Result<(),CoreError> {
         if e.validate().is_err() || e.parent.as_ref()==Some(&e.instance)
@@ -308,6 +312,7 @@ impl Collector {
         // Bounded privacy-safe dedup memory, retained for a full day.
         self.completed.retain(|_,t|now.saturating_sub(*t)<86400000);
         self.answered.retain(|_,t|now.saturating_sub(*t)<86400000);
+        self.failed.retain(|_,t|now.saturating_sub(*t)<86400000);
         self.ended.retain(|_,t|now.saturating_sub(*t)<86400000);
         while self.ended.len()>4096 {let key=self.ended.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.ended.remove(&key);}
     }
@@ -355,6 +360,9 @@ impl Collector {
         let turn_key=e.turn_id.as_ref().map(|t|(e.root_id.clone(),e.instance.clone(),t.clone()));
         let codex_failure=e.agent==Tool::Codex&&e.source==EventSource::Log&&e.turn_id.is_some()&&matches!(e.kind,E::Error|E::LimitHit);
         if turn_key.as_ref().is_some_and(|k|self.completed.contains_key(k))&&matches!(e.kind,E::TurnStart|E::TurnEnd|E::TurnInterrupted) {self.rejected+=1;return Ok(self.emit(Vec::new()));}
+        // The same terminal failure (same session, same turn) shows and counts once, also after the
+        // first Error or Limited state has faded to Idle (review Must 3).
+        if codex_failure&&turn_key.as_ref().is_some_and(|k|self.failed.contains_key(k)) {self.rejected+=1;return Ok(self.emit(Vec::new()));}
         let request_key=e.request_id.as_ref().map(|r|(e.root_id.clone(),e.instance.clone(),r.clone()));
         if request_key.as_ref().is_some_and(|k|self.answered.contains_key(k))&&matches!(e.kind,E::NeedsPermission|E::NeedsAnswer|E::Answered|E::ToolEnd) {self.rejected+=1;return Ok(self.emit(Vec::new()));}
         let mut moments=Vec::new();
@@ -383,10 +391,13 @@ impl Collector {
             &&matches!(e.kind,E::Answered|E::TurnInterrupted)&&e.et.is_some_and(|at|at>i.alert_at);
         // Codex reports the terminal failure in the rollout, even immediately after a prompt
         // hook. Only a matching turn may override fresh hooks. A copied older turn cannot,
-        // and neither can it turn a quiet newer YourTurn into Error.
+        // and neither can it turn a quiet newer YourTurn or Idle into Error. The rejection applies in
+        // every state whose current turn id is known: a hashed turn id carries no order, so a failure
+        // of another turn is indistinguishable from a copied older one, also in Idle, Error and
+        // Limited. A real new failure is still shown when it names the current turn or no turn is
+        // known yet (review Must 2).
         let same_turn=e.turn_id.is_some()&&e.turn_id==i.view.turn_id;
-        if codex_failure&&i.view.turn_id.is_some()&&!same_turn
-            &&(i.turn_started.is_some()||matches!(i.view.state,S::NeedsYou|S::YourTurn)) {
+        if codex_failure&&i.view.turn_id.is_some()&&!same_turn {
             self.rejected+=1;return Ok(self.emit(moments));
         }
         if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!closes_alert&&!(codex_failure&&same_turn) {
@@ -395,7 +406,8 @@ impl Collector {
         if codex_failure {
             if let Some(key)=turn_key.clone() {
                 // The failure shows at once; a finished-turn credit a Stop hook gave earlier stays.
-                self.completed.insert(key,mono);
+                self.completed.insert(key.clone(),mono);
+                self.failed.insert(key,mono);
             }
         }
         if !matches!(e.source,EventSource::Process) {i.last_activity=mono;}
@@ -519,6 +531,7 @@ impl Collector {
         self.dirty=true;
         while self.completed.len()>4096 {let key=self.completed.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.completed.remove(&key);}
         while self.answered.len()>4096 {let key=self.answered.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.answered.remove(&key);}
+        while self.failed.len()>4096 {let key=self.failed.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.failed.remove(&key);}
         Ok(self.emit(moments))
     }
     fn emit(&mut self,moments:Vec<Moment>)->Vec<CollectorOutput> {

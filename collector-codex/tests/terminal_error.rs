@@ -165,3 +165,51 @@ fn failed_work_stops_at_the_failure_and_earns_no_turn_on_import() {
     let counts = &days.values().next().unwrap()[&Tool::Codex];
     assert_eq!((counts.working_seconds, counts.turns, counts.interrupted_turns), (10, 0, 0));
 }
+
+/// YourTurn and Error fade to Idle after ten quiet minutes while the current turn id stays in the
+/// view. A copied failure of an OLDER turn must not repaint that quiet newer session either
+/// (review Must 2: the mismatched-turn guard did not cover Idle).
+#[test]
+fn mismatched_failure_does_not_turn_quiet_idle_into_error() {
+    let mut run = Run::new();
+    run.prompt("t1");
+    run.clock.advance(3_000);
+    run.hook("Stop", json!({"turn_id":"t1"}));
+    assert_eq!(run.state(), AgentState::YourTurn);
+    // A newer turn starts and ends quietly.
+    run.prompt("t2");
+    run.clock.advance(3_000);
+    run.hook("Stop", json!({"turn_id":"t2"}));
+    assert_eq!(run.state(), AgentState::YourTurn);
+    // Ten quiet minutes: the YourTurn state fades to Idle, t2 still current.
+    run.clock.advance(601_000);
+    run.core.tick();
+    assert_eq!(run.state(), AgentState::Idle);
+    // A copied failure from the older turn t1 arrives. It must not turn the quiet newer session into Error.
+    run.line("event_msg", complete("t1", json!("server_overloaded")));
+    assert_eq!(run.state(), AgentState::Idle,
+        "a mismatched older failure turned a quiet Idle session into Error");
+}
+
+/// The same terminal failure (same session, same turn) counts and shows once, also when the first
+/// Error state has faded to Idle since (review Must 3: the dedup only held while Error was present).
+#[test]
+fn replayed_failure_after_error_fades_is_still_one_error() {
+    let mut run = Run::new();
+    let errors = |run: &Run| -> u32 {
+        run.core.ledger().days.values().flat_map(|day| day.values()).map(|counts| counts.errors).sum()
+    };
+    run.prompt("t1");
+    run.clock.advance(3_000);
+    run.line("event_msg", complete("t1", json!("unauthorized")));
+    assert_eq!(run.state(), AgentState::Error);
+    assert_eq!(errors(&run), 1);
+    // Ten quiet minutes: the Error state fades to Idle.
+    run.clock.advance(601_000);
+    run.core.tick();
+    assert_eq!(run.state(), AgentState::Idle);
+    // The same failure is replayed, as a copied or replaced rollout read as live would do.
+    run.line("event_msg", complete("t1", json!("unauthorized")));
+    assert_eq!(run.state(), AgentState::Idle, "a replayed failure repainted the faded session");
+    assert_eq!(errors(&run), 1, "a replayed failure counted twice");
+}
