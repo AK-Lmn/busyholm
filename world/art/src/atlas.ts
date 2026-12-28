@@ -41,14 +41,8 @@ export interface AtlasResult {
 const PAD = 2;
 const MAX = 4096;
 
-export function buildAtlas(defs: SpriteDef[], scale: number): Atlas {
-  const t0 = performance.now();
-  const items = defs.map((d) => ({
-    d,
-    w: Math.ceil((d.x1 - d.x0) * scale) + PAD * 2,
-    h: Math.ceil((d.y1 - d.y0) * scale) + PAD * 2,
-  }));
-  // pack: sort by height, fill shelves left to right
+/** Where every item goes: sorted by height, shelves filled left to right. */
+function pack(items: { w: number; h: number }[]): { placed: { page: number; x: number; y: number }[]; pages: (OffscreenCanvas | HTMLCanvasElement)[] } {
   const order = items.map((_, i) => i).sort((a, b) => items[b].h - items[a].h || items[b].w - items[a].w);
   const pageW = Math.min(MAX, Math.max(1024, nextPow2(Math.sqrt(items.reduce((s, it) => s + it.w * it.h, 0) * 1.25))));
   const placed: { page: number; x: number; y: number }[] = new Array(items.length);
@@ -76,7 +70,21 @@ export function buildAtlas(defs: SpriteDef[], scale: number): Atlas {
     shelfH = Math.max(shelfH, it.h);
   }
   pageHeights[page] = y + shelfH;
-  const pages = pageHeights.map((h) => makeCanvas(pageW, Math.max(1, h)));
+  return { placed, pages: pageHeights.map((h) => makeCanvas(pageW, Math.max(1, h))) };
+}
+
+/**
+ * `keep` leaves out the sprites nobody needs now. The paper grain and the edges of a sprite depend on where it
+ * lies and on its neighbours, so all are drawn as ever and the wanted ones copied onto pages of their own size.
+ */
+export function buildAtlas(defs: SpriteDef[], scale: number, keep: (id: string) => boolean = () => true): Atlas {
+  const t0 = performance.now();
+  const items = defs.map((d) => ({
+    d,
+    w: Math.ceil((d.x1 - d.x0) * scale) + PAD * 2,
+    h: Math.ceil((d.y1 - d.y0) * scale) + PAD * 2,
+  }));
+  const { placed, pages } = pack(items);
   const ctxs = pages.map((c) => c.getContext('2d') as Ctx2D);
   const frames = new Map<string, AtlasFrame>();
   for (let i = 0; i < items.length; i++) {
@@ -95,7 +103,18 @@ export function buildAtlas(defs: SpriteDef[], scale: number): Atlas {
     g.restore();
     frames.set(it.d.id, { page: pl.page, sx: ox, sy: oy, sw: it.w - PAD * 2, sh: it.h - PAD * 2, x0: it.d.x0, y0: it.d.y0 });
   }
-  return { scale, pages, frames, ms: performance.now() - t0 };
+  const kept = items.map((it, i) => ({ ...it, from: placed[i] })).filter((it) => keep(it.d.id));
+  if (kept.length === items.length) return { scale, pages, frames, ms: performance.now() - t0 };
+  for (const it of items) if (!keep(it.d.id)) frames.delete(it.d.id);
+  const small = pack(kept);
+  kept.forEach((it, i) => {
+    const to = small.placed[i];
+    const g = small.pages[to.page].getContext('2d') as Ctx2D;
+    g.imageSmoothingEnabled = false;
+    g.drawImage(pages[it.from.page] as CanvasImageSource, it.from.x, it.from.y, it.w, it.h, to.x, to.y, it.w, it.h);
+    Object.assign(frames.get(it.d.id)!, { page: to.page, sx: to.x + PAD, sy: to.y + PAD });
+  });
+  return { scale, pages: small.pages, frames, ms: performance.now() - t0 };
 }
 
 function nextPow2(v: number): number {

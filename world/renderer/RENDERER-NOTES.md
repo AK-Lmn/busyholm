@@ -2,7 +2,7 @@
 
 Written 2026-10-12. The renderer draws the strip and the ambient view from Snapshot v2, Moment v1 and World v1, animates the residents (SPEC 4.3), runs the frame governor (SPEC 6.6) and publishes HitRects v1.
 
-Performance note (updated 2026-10-17): the renderer-only measurements below are historical. Measured with all processes counted on a busy machine, the integrated app was over its idle and active budgets (`strip-idle` 1.39% CPU, 219 MiB, 78 wakeups/s; `strip-active` 3.95% CPU, 266 MiB, 252 wakeups/s); see "Performance" below.
+Performance note (updated 2026-12-28): the whole app was measured again, all processes counted; see "Performance" below. Memory is within the budget of SPEC 6.7 but for a helper of macOS after a boot, CPU and wakeups are not. The renderer-only measurements further down are historical.
 
 ## How to run it
 
@@ -43,7 +43,32 @@ Tests: `test/fix-d.test.ts`. Review items M10, M11, M16, L1 (renderer part) and 
 - **Hit boxes (L1).** `opts.extraHitBoxes` is read every tick; a change is republished even when no pixel changed. `Renderer.refreshHitRects()` pokes a tick for a static reduced-motion page. (Stale rectangles after a strip geometry change are the shell's part of L1.)
 - **Needs-you card (NEEDS 3).** `cardMetrics(viewW)` scales the card with the window so that the title is at least 9.5 px, the second line 8 px and the "more" line 7 px when the frame is shown 460 px wide: 1.0x up to a 920 px window, about 2.1x at 1920 px (title 40 px), at most 3x. The card stays under 42% of the width.
 
-## Performance (this Mac, Apple M5)
+## Performance
+
+**2026-12-28, whole app, all processes counted**: GitHub's macOS 26 runner (virtual Apple M1, 1920 x 1080, 60 Hz), release build, strip canvas at two pixels per point as on a Retina screen, invented agents, 3,000 old Claude transcripts, 1,600 old Codex sessions and 75 days on the island. Median of 7 rounds of 60 s, before and after the changes of that day:
+
+| | CPU, % of one core | Budget | Memory | Budget | Wakeups/s | Budget |
+|---|---:|---:|---:|---:|---:|---:|
+| Nobody there | 2.00 to 1.31 | 1.0 | 127 to 116 MiB | 150 MiB | 80 to 80 | 60 |
+| One session open, not working | 4.76 to 4.31 | | 127 to 128 MiB | 150 MiB | 187 to 188 | |
+| One agent working | 5.53 to 4.43 | 3.0 | 129 to 128 MiB | 150 MiB | 190 to 187 | 150 |
+| Four agents, one waiting | 6.52 to 4.88 | 3.0 | 136 to 134 MiB | 150 MiB | 199 to 195 | 150 |
+| Hidden under a fullscreen window, one agent working | 2.08 to 0.83 | 0.3 | 126 to 123 MiB | | 30 to 24 | |
+
+Three hours of the same scenes in turn: memory stays level after the first half hour. In that run it was higher, 154 MiB with nobody there and up to 170 MiB with four agents (medians, 190 MiB at most), because a helper of macOS that compiles shaders took about 29 MiB. macOS starts it for the first app after a boot, so somebody who opens Busyholm at login can see this. The numbers of 2026-10-17 below come from another computer and cannot be compared with these.
+
+What WebKit takes by itself (same app and computer, 1024 points wide at one pixel per point, no history, a bare page instead of the island):
+
+| Page | CPU, % of one core | Wakeups/s |
+|---|---:|---:|
+| Empty page | 0.12 | 19 |
+| One canvas changed every two seconds (our rate with nobody there) | 0.57 | 82 |
+| One canvas changed four times a second (our rate with somebody there) | 1.90 | 193 |
+| The same with a canvas 64 points wide | 1.96 | 192 |
+
+So the wakeups are WebKit's: after every changed frame its display clock goes on for about 20 frames of the screen, and at four frames a second it never stops. Fewer wakeups need fewer frames, not cheaper ones.
+
+## Performance in October (Apple M5)
 
 **2026-10-17 integrated app measurement (all processes counted on a busy machine)**:
 - `strip-idle`: **1.39% CPU, 219 MiB memory, 78 wakeups/s** (SPEC 6.7 budget: `1.0% CPU, 150 MiB, 60 wakeups/s`)
@@ -70,7 +95,7 @@ What moved the numbers in the 2026-10-12 spike harness:
 
 ## Known gaps
 
-- Measured on 2026-10-17 with all processes counted on a busy machine, both `strip-idle` (`1.39% CPU, 219 MiB, 78 wakeups/s`) and `strip-active` (`3.95% CPU, 266 MiB, 252 wakeups/s`) exceed SPEC 6.7 budgets (`1.0% / 150 MiB / 60/s` idle; `3.0% / 150 MiB / 150/s` active).
+- CPU and wakeups of the strip are over the budgets of SPEC 6.7, see the table of 2026-12-28. Memory is within them, except in the first run after a boot.
 - Ambient footprint is about 272 MB against about 230 MB.
 - Half render scale makes the ambient view soft on Retina screens. It is the default for live use; the capture view renders at full scale.
 - "Lanterns light one by one" happens through plane rebuilds during a sky transition, so it needs a transition (a sudden jump lights them all at once).
