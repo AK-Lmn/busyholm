@@ -148,7 +148,8 @@ fn an_old_session_that_goes_on_loses_nothing_while_it_waits_for_its_turn() {
     let scratch = Scratch::new("old-waits");
     let paths: Vec<_> = (0..3 * OLD_PER_PASS).map(|n| {
         let path = scratch.join(&format!("projects/synthetic/old-{n:04}.jsonl"));
-        std::fs::write(&path, "bad-old\n".repeat(20_000)).unwrap();
+        let lines = if n == 2 * OLD_PER_PASS + 7 { 20_000 } else { 1 };
+        std::fs::write(&path, "bad-old\n".repeat(lines)).unwrap();
         modified(&path, NOW - 2 * ACTIVE_MS);
         path
     }).collect();
