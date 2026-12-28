@@ -206,8 +206,8 @@ No schema or type is changed. Points for maintainer review and for WP-03 / WP-14
 
 ### History import, 2026-12-27
 
-No schema or type is changed, so versions back to 0.1.0 still open the ledger.
+No schema shape or type is changed, so versions back to 0.1.0 still open the ledger.
 
-1. **`backfill.imported_at` is the local day of the import, as noon in UTC.** `floor(imported_at / 86,400,000)` is that day in every time zone, and the hour of the import is not kept.
+1. **`backfill.imported_at` is noon UTC on the local day of the import.** If that day is before the later of `founded_day` and the latest counted live day, it is noon UTC on the day after that later day instead, so a behind clock cannot stamp the import inside counted history. `floor(imported_at / 86,400,000)` is the resulting day in every time zone, and the hour of the import is not kept.
 2. **`grow()` hands the capped materials out on that day**, not on the founding day, and the Founders' Stone stands from then on. For a new island the two are the same day. On an older island, materials credited in the past would change the variant of buildings that stand and could take a finished one back.
 3. **Written once.** The collector takes an import only when `backfill` is `null`, only days before the first one it counted itself, and never today. `needs_you`, `errors`, `recovered` and `limit_hits` are always 0 in an import. There are no `day_totals` for it, so the hours of two tools that worked at the same time are added together.
