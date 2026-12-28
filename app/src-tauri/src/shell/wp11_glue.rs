@@ -154,7 +154,10 @@ pub(super) fn tray_attention(app: &AppHandle, n: u8) {
     }
     let bytes: &[u8] = if n > 0 { include_bytes!("../../icons/tray-flag@2x.png") } else { include_bytes!("../../icons/tray@2x.png") };
     if let Ok(img) = tauri::image::Image::from_bytes(bytes) {
-        let _ = tray.set_icon(Some(img));
+        if tray.set_icon(Some(img)).is_err() {
+            // Not shown, so the next snapshot tries it again.
+            *SHOWN.lock().unwrap() = None;
+        }
         let _ = tray.set_icon_as_template(true);
     }
 }

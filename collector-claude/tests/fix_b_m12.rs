@@ -144,6 +144,51 @@ fn a_long_history_is_looked_at_in_turns_and_a_session_that_goes_on_is_still_foun
 }
 
 #[test]
+fn with_a_very_long_history_one_round_still_takes_a_minute_at_most() {
+    let scratch = Scratch::new("old-many");
+    let rounds = (LIST_MS / DISCOVERY_MS) as usize;
+    let count = rounds * OLD_PER_PASS + 500;
+    for n in 0..count {
+        let path = scratch.join(&format!("projects/synthetic/old-{n:05}.jsonl"));
+        std::fs::write(&path, b"").unwrap();
+        modified(&path, NOW - 2 * ACTIVE_MS);
+    }
+    let (fsx, spy) = Fsx::with_spy();
+    let mut core = ClaudeCore::new(ClaudeConfig { root: scratch.path().into() }, fsx);
+    core.poll(NOW, &test_id);
+    let before = spy.paths().len();
+    for pass in 1..=rounds as u64 {
+        core.poll(NOW + pass * DISCOVERY_MS, &test_id);
+    }
+    let seen: std::collections::HashSet<_> = spy.paths()[before..].iter().filter(|p| p.extension().is_some_and(|e| e == "jsonl")).cloned().collect();
+    assert_eq!(seen.len(), count, "every old file had its turn");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_could_not_be_read_is_tried_again_in_the_next_pass() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("unreadable-once");
+    let folder = scratch.join("projects/synthetic");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("one.jsonl"), b"not-json\n").unwrap();
+    // An hour from now, so that the folder has long been as it is.
+    let start = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64 + 3_600_000;
+    modified(&folder.join("one.jsonl"), start);
+    let mode = |bits| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o000);
+    if std::fs::read_dir(&folder).is_ok() {
+        return mode(0o755); // root may read everything
+    }
+    let mut core = ClaudeCore::new(ClaudeConfig { root: scratch.path().into() }, Fsx::real());
+    core.poll(start, &test_id);
+    assert_eq!(core.stats.bad_lines, 0);
+    mode(0o755);
+    core.poll(start + DISCOVERY_MS, &test_id);
+    assert_eq!(core.stats.bad_lines, 1);
+}
+
+#[test]
 fn a_folder_is_listed_again_only_after_a_file_came_or_went_or_after_a_minute() {
     let scratch = Scratch::new("listed-once");
     let folder = scratch.join("projects/synthetic");

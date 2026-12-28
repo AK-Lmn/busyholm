@@ -38,7 +38,8 @@ pub const MAX_RESUME_TAILS: usize = 128;
 /// Of the transcripts that have not changed for `ACTIVE_MS`, one discovery pass looks at this many and the next pass goes
 /// on from there: somebody who has used Claude Code for months has thousands, and asking for the time of each every
 /// `DISCOVERY_MS` was most of what an idle Busyholm cost. New files, files followed before and files of a registered
-/// session are looked at in every pass.
+/// session are looked at in every pass. With a very long history one pass takes more, so that a round never lasts longer
+/// than `LIST_MS`.
 pub const OLD_PER_PASS: usize = 256;
 /// The folders are listed again when one of them has changed, and this often in any case.
 pub const LIST_MS: u64 = 60_000;
@@ -134,8 +135,8 @@ impl Listing {
         let changed = fsx.metadata(dir).ok().map(|m| m.mtime_ms);
         let items = fsx.read_dir(dir);
         // Some disks count in whole seconds, so a folder that has just changed may change again unseen. The time of a
-        // linked folder is not the time of its files.
-        if changed.map_or(items.is_ok(), |t| now_ms < t.saturating_add(SETTLED_MS)) {
+        // linked folder is not the time of its files. And a folder that could not be read is tried again in the next pass.
+        if changed.map_or(items.is_ok(), |t| items.is_err() || now_ms < t.saturating_add(SETTLED_MS)) {
             self.until = 0;
         }
         self.folders.push((dir.to_path_buf(), changed));
@@ -334,7 +335,8 @@ impl ClaudeCore {
             self.resume.retain(|(path, _)| present.contains(path));
         }
         let resumable: HashSet<&PathBuf> = self.resume.iter().map(|(path, _)| path).collect();
-        let turn = self.old_from..self.old_from + OLD_PER_PASS;
+        let per_pass = OLD_PER_PASS.max(self.old.len().div_ceil((LIST_MS / DISCOVERY_MS) as usize));
+        let turn = self.old_from..self.old_from + per_pass;
         let mut old = 0;
         let look: Vec<&(PathBuf, FileRole)> = listing.found.iter().filter(|(path, _)| {
             let at_once = !self.old.contains(path) || resumable.contains(path)

@@ -2,7 +2,7 @@
 
 Written 2026-10-12. The renderer draws the strip and the ambient view from Snapshot v2, Moment v1 and World v1, animates the residents (SPEC 4.3), runs the frame governor (SPEC 6.6) and publishes HitRects v1.
 
-Performance note (updated 2026-12-28): the whole app was measured again, all processes counted; see "Performance" below. Memory is within the budget of SPEC 6.7, CPU and wakeups are not. The renderer-only measurements further down are historical.
+Performance note (updated 2026-12-28): the whole app was measured again, all processes counted; see "Performance" below. Memory is within the budget of SPEC 6.7 but for a helper of macOS after a boot, CPU and wakeups are not. The renderer-only measurements further down are historical.
 
 ## How to run it
 
@@ -55,7 +55,7 @@ Tests: `test/fix-d.test.ts`. Review items M10, M11, M16, L1 (renderer part) and 
 | Four agents, one waiting | 6.52 to 4.88 | 3.0 | 136 to 134 MiB | 150 MiB | 199 to 195 | 150 |
 | Hidden under a fullscreen window, one agent working | 2.08 to 0.83 | 0.3 | 126 to 123 MiB | | 30 to 24 | |
 
-Three hours of the same scenes in turn: memory stays level after the first half hour. The numbers of 2026-10-17 below come from another computer and cannot be compared with these.
+Three hours of the same scenes in turn: memory stays level after the first half hour. In that run it was higher, 154 MiB with nobody there and up to 170 MiB with four agents (medians, 190 MiB at most), because a helper of macOS that compiles shaders took about 29 MiB. macOS starts it for the first app after a boot, so somebody who opens Busyholm at login can see this. The numbers of 2026-10-17 below come from another computer and cannot be compared with these.
 
 What WebKit takes by itself (same app and computer, 1024 points wide at one pixel per point, no history, a bare page instead of the island):
 
@@ -95,7 +95,7 @@ What moved the numbers in the 2026-10-12 spike harness:
 
 ## Known gaps
 
-- CPU and wakeups of the strip are over the budgets of SPEC 6.7, see the table of 2026-12-28. Memory is within them.
+- CPU and wakeups of the strip are over the budgets of SPEC 6.7, see the table of 2026-12-28. Memory is within them, except in the first run after a boot.
 - Ambient footprint is about 272 MB against about 230 MB.
 - Half render scale makes the ambient view soft on Retina screens. It is the default for live use; the capture view renders at full scale.
 - "Lanterns light one by one" happens through plane rebuilds during a sky transition, so it needs a transition (a sudden jump lights them all at once).
