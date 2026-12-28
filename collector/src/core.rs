@@ -405,7 +405,10 @@ impl Collector {
         if codex_failure&&i.view.turn_id.is_some()&&!same_turn {
             self.rejected+=1;return Ok(self.emit(moments));
         }
-        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!closes_alert&&!(codex_failure&&same_turn) {
+        // A rollout function_call_output for the exact call id closes a question a hook opened; the
+        // durable log record must not be rejected behind the hook's fresh authority (review Q1).
+        let log_answers=i.view.state==S::NeedsYou&&e.source==EventSource::Log&&e.kind==E::Answered&&e.request_id.is_some();
+        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!closes_alert&&!(codex_failure&&same_turn)&&!log_answers {
             self.rejected+=1;return Ok(self.emit(moments));
         }
         if codex_failure {
@@ -414,6 +417,11 @@ impl Collector {
                 self.completed.insert(key.clone(),mono);
                 self.failed.insert(key,mono);
             }
+        }
+        // A log Answered for an exact call id is remembered even before any question opens, so a later
+        // opening hook for the same id is dropped (review: the failed output can arrive before the hook).
+        if e.source==EventSource::Log&&e.kind==E::Answered {
+            if let Some(k)=&request_key {self.answered.insert(k.clone(),mono);}
         }
         if !matches!(e.source,EventSource::Process) {i.last_activity=mono;}
         i.authority=(rank(&e),mono);i.view.host=e.host;

@@ -135,3 +135,168 @@ fn an_interrupt_after_a_blocked_stop_ends_the_alert() {
     assert_eq!(run.hook("PermissionRequest", json!({"turn_id": "turn-1", "tool_name": "Bash"})), AgentState::NeedsYou);
     assert_eq!(run.hook("Interrupt", json!({"turn_id": "turn-1"})), AgentState::YourTurn);
 }
+
+// Codex 0.180.0, hooks/src/schema.rs and core/src/tools/registry.rs. The synchronous
+// function keeps its old hook name even in the message_user namespace.
+fn question_hook(post: bool) -> Value {
+    let mut hook = json!({
+        "turn_id": "turn-1", "transcript_path": null, "cwd": "/invented",
+        "model": "example", "permission_mode": "default", "tool_name": "request_user_input",
+        "tool_use_id": "call_question", "tool_input": {"questions": [{
+            "id": "theme", "header": "Theme", "question": "Which theme?",
+            "options": [{"label": "Blue", "description": "Cool"}, {"label": "Red", "description": "Warm"}]
+        }]}
+    });
+    if post { hook["tool_response"] = json!(r#"{"answers":{"theme":{"answers":["Blue"]}}}"#); }
+    hook
+}
+
+#[test]
+fn synchronous_question_waits_for_its_own_answer() {
+    let mut run = Run::new();
+    assert_eq!(run.hook("PreToolUse", question_hook(false)), AgentState::NeedsYou);
+    let snapshot = run.core.snapshot();
+    assert_eq!(snapshot.agents[0].reason, Some(collector::contracts::common::NeedsYouReason::Question));
+    assert!(snapshot.agents[0].request_id.is_some());
+    assert_eq!(run.tool("PostToolUse", "other"), AgentState::NeedsYou);
+    assert_eq!(run.hook("PostToolUse", question_hook(true)), AgentState::Working);
+    assert!(!run.adapter.waiting());
+}
+
+#[test]
+fn synchronous_question_is_removed_when_codex_disappears() {
+    let mut run = Run::new();
+    run.hook("PreToolUse", question_hook(false));
+    for event in run.adapter.all_gone(&run.ctx) { run.core.ingest(event).unwrap(); }
+    assert!(run.core.snapshot().agents.is_empty());
+    assert!(!run.adapter.waiting());
+}
+
+#[test]
+fn later_parallel_work_cannot_dismiss_a_question_and_a_stop_can() {
+    let mut run = Run::new();
+    run.hook("PreToolUse", question_hook(false));
+    run.clock.advance(5_000);
+    run.tool("PreToolUse", "other");
+    assert_eq!(run.tool("PostToolUse", "other"), AgentState::NeedsYou);
+    assert!(run.adapter.waiting());
+    assert_eq!(run.hook("Interrupt", json!({"turn_id": "turn-1"})), AgentState::YourTurn);
+    assert!(!run.adapter.waiting());
+}
+
+/// A request_user_input call that fails before PostToolUse (invalid arguments, a hook veto, a root-only
+/// rejection, cancellation) records a function_call_output in the rollout but no PostToolUse hook
+/// (codex-rs/core/src/tools/registry.rs returns no post payload for an unsuccessful result). The durable
+/// output for the exact call id must close the pending question (review Q1).
+#[test]
+fn a_failed_question_call_closes_the_question_when_the_rollout_records_its_output() {
+    let mut run = Run::new();
+    // The question is asked with empty options, which the handler rejects before prompting.
+    let mut hook = question_hook(false);
+    hook["tool_input"] = json!({"questions": [{"id": "theme", "header": "Theme", "question": "Which theme?", "options": []}]});
+    assert_eq!(run.hook("PreToolUse", hook), AgentState::NeedsYou);
+    assert!(run.adapter.waiting());
+    // The rollout records the call and its failed output. Only type, name and call id are read, never the body.
+    run.log("response_item", json!({"type": "function_call", "name": "request_user_input", "call_id": "call_question"}));
+    let output = json!({"type": "function_call_output", "call_id": "call_question",
+        "output": "request_user_input requires non-empty options for every question"});
+    assert_eq!(run.log("response_item", output), AgentState::Working);
+    assert!(!run.adapter.waiting());
+}
+
+/// A function_call_output for a different call id must not close the pending question (review Q1:
+/// exact id matching is kept so unrelated parallel results cannot clear the question).
+#[test]
+fn a_function_call_output_for_another_call_id_keeps_the_question_open() {
+    let mut run = Run::new();
+    assert_eq!(run.hook("PreToolUse", question_hook(false)), AgentState::NeedsYou);
+    // An output for a call the rollout did not name request_user_input emits nothing.
+    run.log("response_item", json!({"type": "function_call", "name": "Bash", "call_id": "call_other"}));
+    let output = json!({"type": "function_call_output", "call_id": "call_other", "output": "done"});
+    assert_eq!(run.log("response_item", output), AgentState::NeedsYou);
+    assert!(run.adapter.waiting());
+    // The matching output still closes it.
+    run.log("response_item", json!({"type": "function_call", "name": "request_user_input", "call_id": "call_question"}));
+    let output = json!({"type": "function_call_output", "call_id": "call_question", "output": "answered"});
+    assert_eq!(run.log("response_item", output), AgentState::Working);
+    assert!(!run.adapter.waiting());
+}
+
+/// The failed function_call_output can arrive BEFORE the opening PreToolUse hook (hooks are asynchronous,
+/// installer/src/lib.rs). The later hook must not raise a question nobody can close (review: the output
+/// was processed and forgotten, then the hook opened a false NeedsYou).
+#[test]
+fn a_failed_output_before_the_opening_hook_leaves_no_false_question() {
+    let mut run = Run::new();
+    // The rollout records the call and its failed output first.
+    run.log("response_item", json!({"type": "function_call", "name": "request_user_input", "call_id": "call_question"}));
+    let output = json!({"type": "function_call_output", "call_id": "call_question",
+        "output": "request_user_input requires non-empty options for every question"});
+    run.log("response_item", output);
+    // The opening hook arrives late. It must be dropped, not raise a false NeedsYou.
+    assert_eq!(run.hook("PreToolUse", question_hook(false)), AgentState::Working,
+        "the late opening hook raised a false question");
+    assert!(!run.adapter.waiting(), "the adapter still waits for an answer nobody will give");
+}
+
+#[test]
+fn async_messages_do_not_block_and_a_permission_can_outlast_a_question() {
+    let mut run = Run::new();
+    for name in ["request_user_input_async", "send_message_to_user_async", "mcp__demo__request_user_input"] {
+        assert_eq!(run.hook("PreToolUse", json!({"tool_name":name,"tool_use_id":name})), AgentState::Working);
+    }
+    run.tool("PreToolUse", "parallel");
+    run.asks();
+    assert_eq!(run.hook("PreToolUse", question_hook(false)), AgentState::NeedsYou);
+    assert_eq!(run.hook("PostToolUse", question_hook(true)), AgentState::NeedsYou);
+    assert_eq!(run.tool("PostToolUse", "parallel"), AgentState::Working);
+}
+
+/// The rollout stream can begin after the function_call record (a tail window starts at the last
+/// 65,536 bytes, collector-codex/src/tail.rs). The output of an OPEN question must still close it
+/// with the same call id, because the id is the correlation id and no function name is needed.
+#[test]
+fn output_of_open_question_closes_it_even_when_stream_missed_call() {
+    let mut run = Run::new();
+    assert_eq!(run.hook("PreToolUse", question_hook(false)), AgentState::NeedsYou);
+    assert!(run.adapter.waiting());
+    // Only the output is read; the stream never saw the function_call record for this call id.
+    let output = json!({"type": "function_call_output", "call_id": "call_question",
+        "output": "request_user_input requires non-empty options for every question"});
+    assert_eq!(run.log("response_item", output), AgentState::Working,
+        "the output of an open question was ignored because the stream missed its function_call record");
+    assert!(!run.adapter.waiting());
+}
+
+/// The same hole when the output is read BEFORE the late opening hook: neither Waits nor the collector
+/// may learn the id too late, or the hook opens an unclosable question.
+#[test]
+fn output_before_late_hook_closes_it_even_when_stream_missed_call() {
+    let mut run = Run::new();
+    // The stream began after the function_call record; the output arrives before the opening hook.
+    let output = json!({"type": "function_call_output", "call_id": "call_question",
+        "output": "request_user_input requires non-empty options for every question"});
+    run.log("response_item", output);
+    // The late opening hook for the same call id must be dropped, not raise a false question.
+    assert_eq!(run.hook("PreToolUse", question_hook(false)), AgentState::Working,
+        "the late opening hook raised a false question");
+    assert!(!run.adapter.waiting(), "the adapter still waits for an answer nobody will give");
+}
+
+/// An ordinary tool output whose call the stream SAW must stay silent: it fills no answered-id
+/// memory and changes no state, even while a question is open.
+#[test]
+fn output_of_seen_ordinary_call_stays_silent_while_a_question_is_open() {
+    let mut run = Run::new();
+    assert_eq!(run.hook("PreToolUse", question_hook(false)), AgentState::NeedsYou);
+    // The stream saw this ordinary call's function_call record.
+    run.log("response_item", json!({"type": "function_call", "name": "Bash", "call_id": "call_other"}));
+    let output = json!({"type": "function_call_output", "call_id": "call_other", "output": "done"});
+    assert_eq!(run.log("response_item", output), AgentState::NeedsYou,
+        "an ordinary tool output whose call was seen changed the open question");
+    assert!(run.adapter.waiting());
+    // A seen question call's output still closes the question.
+    run.log("response_item", json!({"type": "function_call", "name": "request_user_input", "call_id": "call_question"}));
+    let output = json!({"type": "function_call_output", "call_id": "call_question", "output": "answered"});
+    assert_eq!(run.log("response_item", output), AgentState::Working);
+}
