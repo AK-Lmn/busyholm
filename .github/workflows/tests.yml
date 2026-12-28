@@ -9,6 +9,10 @@ on:
 
 permissions: {}
 
+env:
+  # Keep debug test binaries useful without saving full debug data in every cache.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 concurrency:
   # A new push to a pull request stops the run of the push before it. Runs on main are never stopped.
   group: ci-${{ github.event.pull_request.number || github.run_id }}
@@ -56,21 +60,11 @@ jobs:
           fi
 
   rust:
-    name: Rust tests ${{ matrix.part }}/${{ strategy.job-total }}
+    name: Rust tests (macos-latest)
     runs-on: macos-latest
     timeout-minutes: 45
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        # Part 2 names the packages it leaves out, so a new package is tested without a change here.
-        include:
-          - { part: 1, packages: "-p busyholm-installer -p busyholm-shim" }
-          - { part: 2, packages: "--workspace --exclude busyholm-installer --exclude busyholm-shim" }
-    env:
-      # Test failures still name the file and line, but cargo writes far less debug data.
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -101,20 +95,16 @@ jobs:
             ~/.cargo/registry/cache
             target
             collector-codex/target
-          key: rust-${{ matrix.part }}-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'collector-codex/Cargo.lock') }}
+          key: rust-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'collector-codex/Cargo.lock') }}
       # Cargo goes by file times. This way changed code always counts as newer than the restored build.
       - name: Make the checked out files newer than the restored build
         run: git ls-files -z | xargs -0 touch -c
       - name: Run Rust workspace tests
-        env:
-          PACKAGES: ${{ matrix.packages }}
-        run: cargo test $PACKAGES --locked -- --test-threads=1
+        run: cargo test --workspace --locked -- --test-threads=1
       - name: Run progression engine tests
-        if: matrix.part == 1
         run: npm test
         working-directory: world/grow
       - name: Run Codex collector tests
-        if: matrix.part == 2
         run: cargo test --locked
         working-directory: collector-codex
       - name: Save compiled dependencies
@@ -148,6 +138,20 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - name: Name the compiler for the cache
+        id: rust
+        run: echo "version=$(rustc -V | tr -d '() ')" >> "$GITHUB_OUTPUT"
+      - name: Restore compiled dependencies
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            app/src-tauri/target
+          key: app-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('app/src-tauri/Cargo.lock', 'Cargo.lock', 'collector-codex/Cargo.lock') }}
+      - name: Make the checked out files newer than the restored build
+        run: git ls-files -z | xargs -0 touch -c
       - name: Run app script tests
         run: npm run test:scripts
         working-directory: app
@@ -157,6 +161,15 @@ jobs:
       - name: Run app tests
         run: cargo test --locked --features collector --no-fail-fast
         working-directory: app/src-tauri
+      - name: Save compiled dependencies
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            app/src-tauri/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # Windows has no download yet. These jobs keep true what app/README.md says works there.
   windows:
@@ -185,6 +198,22 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - name: Name the compiler for the cache
+        id: rust
+        run: echo "version=$(rustc -V | tr -d '() ')" >> "$GITHUB_OUTPUT"
+      - name: Restore compiled dependencies
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+            collector-codex/target
+            app/src-tauri/target
+          key: windows-${{ matrix.part }}-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'collector-codex/Cargo.lock', 'app/src-tauri/Cargo.lock') }}
+      - name: Make the checked out files newer than the restored build
+        run: git ls-files -z | xargs -0 touch -c
       - name: Run npm tests
         if: matrix.part == 'test'
         run: npm ci && npm test && npm run test:wp06
@@ -207,14 +236,36 @@ jobs:
         if: matrix.part == 'app'
         run: cargo test --locked --features collector --no-fail-fast
         working-directory: app/src-tauri
+      - name: Save compiled dependencies
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+            collector-codex/target
+            app/src-tauri/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # The app itself on the desktop of the runner: real windows, real clicks, invented agents.
   windows-desktop:
-    name: desktop (windows-latest)
+    name: desktop ${{ matrix.part }} (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The scaling leg keeps rescale, the 150% strip and first-day in their original order.
+          # The other leg never changes the display, so a scaling check cannot disturb it.
+          - { part: ordinary }
+          - { part: scaling }
     permissions:
       contents: read
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -228,6 +279,21 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - name: Name the compiler for the cache
+        id: rust
+        run: echo "version=$(rustc -V | tr -d '() ')" >> "$GITHUB_OUTPUT"
+      - name: Restore compiled dependencies
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+            app/src-tauri/target
+          key: desktop-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'collector-codex/Cargo.lock', 'app/src-tauri/Cargo.lock') }}
+      - name: Make the checked out files newer than the restored build
+        run: git ls-files -z | xargs -0 touch -c
       - name: Build the app
         shell: bash
         run: |
@@ -237,27 +303,39 @@ jobs:
           cargo build --locked -p busyholm-shim
           cd app/src-tauri && cargo build --locked --features collector
       - name: The strip
+        if: matrix.part == 'ordinary'
         shell: pwsh
         run: ./app/tests/windows/acceptance.ps1 -Binary app/src-tauri/target/debug/busyholm.exe -OutDir "$env:RUNNER_TEMP/strip"
       - name: The ambient scene
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'ordinary' }}
         shell: pwsh
         run: ./app/tests/windows/ambient.ps1 -Binary app/src-tauri/target/debug/busyholm.exe -OutDir "$env:RUNNER_TEMP/ambient"
       - name: The strip after a change of the scaling
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'scaling' }}
         shell: pwsh
         run: ./app/tests/windows/rescale.ps1 -Binary app/src-tauri/target/debug/busyholm.exe -OutDir "$env:RUNNER_TEMP/rescale"
       - name: The strip at 150%
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'scaling' }}
         shell: pwsh
         run: |
           powershell -File app/tests/windows/scale.ps1 -Percent 150
           if ($LASTEXITCODE) { exit 1 }
           ./app/tests/windows/acceptance.ps1 -Binary app/src-tauri/target/debug/busyholm.exe -OutDir "$env:RUNNER_TEMP/strip-150"
       - name: The first day of a user, at 150% as well
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'scaling' }}
         shell: powershell
         run: ./app/tests/windows/first-day.ps1 -Binary app/src-tauri/target/debug/busyholm.exe -OutDir "$env:RUNNER_TEMP/day"
+      # Both legs build the same app and restore this key. One saver avoids a cold-save race.
+      - name: Save compiled dependencies
+        if: github.ref == 'refs/heads/main' && matrix.part == 'ordinary' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+            app/src-tauri/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # One name to look at, and to require, however many jobs there are.
   test:
