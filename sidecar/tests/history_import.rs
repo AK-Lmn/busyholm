@@ -382,6 +382,50 @@ fn a_clock_behind_the_counted_days_cannot_write_the_import_into_their_past() {
     assert_eq!(FixedCalendar(0).day(imported), "2026-10-11", "after the counted 10th, never inside it");
 }
 
+#[test]
+fn a_clock_behind_the_counted_days_at_year_end_stamps_the_next_year() {
+    let noon = |day: &str| {
+        day.parse::<jiff::civil::Date>().unwrap().at(12, 0, 0, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC).unwrap()
+            .timestamp().as_millisecond() as u64
+    };
+    let clock = Arc::new(FakeClock::new(noon("2026-12-30")));
+    let mut core = collector::Collector::with_calendar(clock, 7, Arc::new(FixedCalendar(0)));
+    let day = serde_json::json!({ "claude": { "turns": 5, "interrupted_turns": 0, "sessions": 1, "working_seconds": 60, "needs_you": 0, "errors": 0, "recovered": 0, "limit_hits": 0, "subagent_turns": 0 } });
+    let mut old = core.ledger().clone();
+    old.founded_day = "2026-12-01".into();
+    old.days = serde_json::from_value(serde_json::json!({ "2026-12-31": day.clone() })).unwrap();
+    core.load_ledger(old).unwrap();
+    let history: LedgerDays = serde_json::from_value(serde_json::json!({ "2026-12-15": day })).unwrap();
+    assert!(core.import_history(history));
+    let imported = core.ledger().backfill.as_ref().unwrap().imported_at;
+    assert_eq!(FixedCalendar(0).day(imported), "2027-01-01", "the day after the counted 31st is in the next year");
+}
+
+#[test]
+fn identical_logs_without_ids_are_counted_once() {
+    let h = Home::new("without-ids");
+    let claude_answer = |at: &str| format!(r#"{{"type":"assistant","timestamp":"{at}","sessionId":"{CANARY}","message":{{"stop_reason":{END},"content":[{{"type":"text","text":"{CANARY}"}}]}}}}"#);
+    let claude = vec![user("2026-10-10T10:00:00.000Z"), claude_answer("2026-10-10T10:05:00.000Z")];
+    h.write("claude/projects/-invented/no-ids-a.jsonl", &claude);
+    h.write("claude/projects/-invented/no-ids-b.jsonl", &claude);
+
+    let codex_header = |parent: &str| format!(r#"{{"timestamp":"2026-10-10T09:00:00.000Z","type":"session_meta","payload":{{"cwd":"/{CANARY}","instructions":"{CANARY}"{parent}}}}}"#);
+    let codex_event = |at: &str, ty: &str| format!(r#"{{"timestamp":"{at}","type":"event_msg","payload":{{"type":"{ty}","last_agent_message":"{CANARY}"}}}}"#);
+    let codex = vec![
+        codex_header(""),
+        codex_event("2026-10-10T09:00:00.000Z", "task_started"),
+        codex_event("2026-10-10T09:05:00.000Z", "task_complete"),
+    ];
+    h.write("codex/sessions/2026/10/10/rollout-no-ids-a.jsonl", &codex);
+    h.write("codex/sessions/2026/10/10/rollout-no-ids-b.jsonl", &codex);
+
+    let days = h.read();
+    assert_eq!(days.len(), 1);
+    assert_eq!(numbers(&days, "2026-10-10", Tool::Claude), [1, 0, 1, 300, 0]);
+    assert_eq!(numbers(&days, "2026-10-10", Tool::Codex), [1, 0, 1, 300, 0]);
+}
+
 /// Memory does not grow with the files: a line is dropped before the next one is read.
 #[test]
 fn a_large_file_is_read_in_blocks() {
