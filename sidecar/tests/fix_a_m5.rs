@@ -52,7 +52,7 @@ fn m5_a_new_codex_rollout_wakes_before_the_next_poll() {
         // Release a notice that arrived before the write finished through the 25 ms wake gap, without reaching the poll.
         clock.advance(30);
         let seen = loop {
-            let (at, v) = rx.recv_timeout(Duration::from_secs(3)).expect("the file notice wakes the service before the one-second poll");
+            let (at, v) = rx.recv_timeout(Duration::from_secs(3)).unwrap_or_else(|error| panic!("the file notice wakes the service before the one-second poll in round {n}: {error}"));
             assert!(clock.monotonic_ms() < POLL_MS, "the periodic poll became due before the snapshot");
             if v["type"] == "snapshot" && codex_agents(&v) as u32 > n { break at; }
         };
