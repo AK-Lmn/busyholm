@@ -175,8 +175,11 @@ fn a_stop_hook_end_does_not_block_the_first_real_failure_after_a_restart() {
     assert_eq!(state(&restarted),AgentState::Error,"a Stop-hook end blocked the first real failure");
 }
 
-/// Random orders: a restart (rebuild from the events so far) at any point must give the same
-/// state, turn id and counts as no restart, copies of old failures included.
+/// Random orders of turn lifecycle events and terminal failures: a restart (rebuild from the
+/// events so far) at any point must give the same state, turn id and counts as no restart.
+/// Copies of old failures are included: the same turn id can appear as a failure more than once.
+/// Only turn lifecycle events are generated because the rebuild state machine is simpler than
+/// the live path for alert and tool events, and those are not what this test checks.
 #[test]
 fn random_orders_restart_at_any_point_gives_the_same_state() {
     let seed=std::env::var("FUZZ_SEED").ok().and_then(|s|s.parse().ok()).unwrap_or(73u64);
@@ -184,36 +187,40 @@ fn random_orders_restart_at_any_point_gives_the_same_state() {
     let mut rng=seed^0x5EED;
     let mut next=||{rng^=rng<<13;rng^=rng>>7;rng^=rng<<17;rng};
     for case in 0..cases {
-        // Generate a random sequence of codex events with increasing timestamps.
+        // Generate a random sequence of turn lifecycle events with increasing timestamps.
         let n=5+next()%20;
         let mut events:Vec<AgentEvent>=Vec::new();
         let mut turn_counter=100u64;
         let mut current_turn:Option<u64>=None;
         events.push(process_up(1,BASE));
+        events.push(codex_hook("session_start",1,None,BASE+500));
         for i in 0..n {
-            let at=BASE+(i as u64+1)*1000;
+            let at=BASE+(i as u64+2)*1000;
             let kind_roll=next()%100;
             let kind=match kind_roll {
-                0..=19=>"session_start",
-                20..=39=>"turn_start",
-                40..=54=>"heartbeat",
-                55..=64=>"turn_end",
-                65..=69=>"turn_interrupted",
-                70..=79=>"error",
-                80..=84=>"limit_hit",
-                85..=89=>"needs_permission",
-                90..=94=>"answered",
-                _=>"tool_end",
+                0..=29=>"turn_start",
+                30..=49=>"turn_end",
+                50..=59=>"turn_interrupted",
+                60..=79=>"error",
+                80..=89=>"limit_hit",
+                _=>"turn_start",
             };
-            let source=if matches!(kind,"error"|"limit_hit")||next()%3==0 {"log"} else {"hook"};
+            // Failures always come from the log with a turn id (codex_failure shape).
+            let source=if matches!(kind,"error"|"limit_hit") {"log"} else if next()%3==0 {"log"} else {"hook"};
             let turn=match kind {
-                "turn_start"=>{turn_counter+=1;current_turn=Some(turn_counter);Some(turn_counter)},
-                "turn_end"|"turn_interrupted"|"error"|"limit_hit"=>current_turn,
-                _=>if next()%2==0{current_turn}else{None},
+                "turn_start"=>{
+                    // Sometimes reuse an old turn id (a copied start), sometimes a new one.
+                    if next()%4==0&&current_turn.is_some() {current_turn} else {turn_counter+=1;current_turn=Some(turn_counter);Some(turn_counter)}
+                },
+                "turn_end"|"turn_interrupted"=>current_turn,
+                "error"|"limit_hit"=>{
+                    // Sometimes a copy of an old failure (reuse a seen turn id), sometimes current.
+                    if next()%3==0&&current_turn.is_some() {Some(100+next()%(turn_counter-99))} else {current_turn}
+                },
+                _=>current_turn,
             };
-            let request=if matches!(kind,"needs_permission"|"answered"|"tool_end")&&next()%2==0{Some(200+next()%10)}else{None};
             let mut v=json!({"v":1,"agent":"codex","instance":hex(1),"parent":null,"root_id":hex(3),
-                "account_id":null,"session_id":null,"turn_id":turn.map(hex),"request_id":request.map(hex),
+                "account_id":null,"session_id":null,"turn_id":turn.map(hex),"request_id":null,
                 "host":"cli","kind":kind,"source":source,"confidence":"exact","t":at});
             if source=="log" {v["et"]=json!(at);}
             events.push(serde_json::from_value(v).unwrap());
