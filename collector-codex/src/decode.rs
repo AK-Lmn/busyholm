@@ -252,7 +252,7 @@ pub(crate) fn base(session: &Session, kind: EventKind, source: EventSource, ctx:
 fn request_id(session: &Session, id: &str, ctx: &AdapterContext) -> String {
     ctx.instance(Tool::Codex, &format!("request:{}:{id}",session.session_id))
 }
-fn detail() -> EventDetail { EventDetail { activity: None, error_class: None, notification: None, stop_reason: None, end_reason: None } }
+fn detail() -> EventDetail { EventDetail { activity: None, error_class: None, notification: None, stop_reason: None, end_reason: None, resumed: false } }
 /// The process of a thread is gone.
 pub(crate) fn gone(session: &Session, ctx: &AdapterContext) -> AgentEvent {
     let mut event = base(session, EventKind::SessionEnd, EventSource::Process, ctx, None);
@@ -509,6 +509,7 @@ struct Hook<'a> {
     hook_event_name: HookKind,
     #[serde(default, borrow)] session_id: Option<&'a str>,
     #[serde(default, borrow)] agent_id: Option<&'a str>,
+    #[serde(default, borrow)] source: Option<&'a str>,
     #[serde(default, borrow)] tool_name: Option<&'a str>,
     #[serde(default, borrow)] timestamp: Option<RawTime<'a>>,
     #[serde(default)] host: Option<NamedHost>,
@@ -540,14 +541,20 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
     let parent = agent.as_ref().map(|_| main.clone());
     let instance = agent.unwrap_or_else(|| main.clone());
     let cached = known.get(&instance);
+    // Codex dispatches SessionStart with a source only for a top-level session.
+    let resumed = matches!(hook.hook_event_name, HookKind::SessionStart)
+        && hook.source == Some("resume") && hook.agent_id.is_none();
     let described = cached.or_else(|| known.get(&main));
     let host = hook.host.map(Host::from).or_else(|| described.map(|s| s.host)).unwrap_or(Host::Cli);
     let account_id = usable_id(hook.account_id).map(|id| ctx.instance(Tool::Codex, &format!("account:{id}")))
         .or_else(|| described.and_then(|s| s.account_id.clone()));
     // A thread the rollout already described keeps its parent and session id, so hook and log events agree. A turn
     // id is scoped by the thread itself: a hook can come before the rollout has told about a parent.
-    let session = Session { parent: cached.map_or(parent, |s| s.parent.clone()),
-        session_id: cached.map_or(main, |s| s.session_id.clone()), instance, host, root_id: root.into(), account_id };
+    let session = Session {
+        parent: if resumed { None } else { cached.map_or(parent, |s| s.parent.clone()) },
+        session_id: if resumed { main } else { cached.map_or(main, |s| s.session_id.clone()) },
+        instance, host, root_id: root.into(), account_id,
+    };
     // Codex keeps the bare hook name for this synchronous function. The async
     // variant returns immediately, so it must stay ordinary tool activity.
     let question = hook.tool_name == Some("request_user_input");
@@ -571,6 +578,7 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
         event.request_id = call_id.clone();
     }
     match hook.hook_event_name {
+        HookKind::SessionStart if resumed => event.detail = Some(EventDetail { resumed: true, ..detail() }),
         HookKind::Stop => stopped(&mut event, StopReason::EndTurn),
         HookKind::Interrupt => stopped(&mut event, StopReason::Interrupted),
         HookKind::PreToolUse | HookKind::PostToolUse if !question => active(&mut event, tool_activity(hook.tool_name.unwrap_or(""))),

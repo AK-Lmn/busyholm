@@ -63,7 +63,7 @@ impl Builder<'_> {
 }
 
 pub fn detail() -> EventDetail {
-    EventDetail { activity: None, error_class: None, notification: None, stop_reason: None, end_reason: None }
+    EventDetail { activity: None, error_class: None, notification: None, stop_reason: None, end_reason: None, resumed: false }
 }
 
 /// An `et` outside the contract's range (2000 to 2100) is dropped, never forwarded.

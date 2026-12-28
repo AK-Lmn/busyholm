@@ -9,7 +9,7 @@ pub use decode::{history, Diagnostics, HistoryLine, RolloutStream};
 pub use process::{match_process, process_event, ProcessMatch};
 pub use tail::{rollout_name, RolloutTailer, TailCheckpoint};
 
-use std::{collections::BTreeMap, ffi::OsString, path::{Path, PathBuf}, time::{Duration, Instant}};
+use std::{collections::{BTreeMap, BTreeSet}, ffi::OsString, path::{Path, PathBuf}, time::{Duration, Instant}};
 use collector::{Adapter, AdapterContext, AdapterError, Waits};
 use collector::contracts::{AgentEvent, agent_event::EventKind, common::Tool};
 use watch::RolloutWatch;
@@ -33,6 +33,7 @@ pub struct CodexAdapter {
     root: Option<PathBuf>,
     pending: Option<Pending>,
     sessions: BTreeMap<String, decode::Session>,
+    resumed: BTreeSet<String>,
     waits: Waits,
     /// The threads waiting for permission or an answer.
     asked: BTreeMap<String, decode::Session>,
@@ -42,7 +43,7 @@ pub struct CodexAdapter {
 
 impl Default for CodexAdapter {
     fn default() -> Self {
-        Self { diagnostics: Diagnostics::default(), watch: None, root: None, pending: None, sessions: BTreeMap::new(), asked: BTreeMap::new(),
+        Self { diagnostics: Diagnostics::default(), watch: None, root: None, pending: None, sessions: BTreeMap::new(), resumed: BTreeSet::new(), asked: BTreeMap::new(),
             waits: Waits::new(Some(WENT_ON_MS)), waker: Default::default() }
     }
 }
@@ -156,6 +157,21 @@ impl CodexAdapter {
 
     pub fn diagnostics(&self) -> Diagnostics { self.diagnostics }
 
+    fn observe_rollout(&mut self, session: Option<&decode::Session>, events: &mut [AgentEvent], ctx: &AdapterContext) {
+        if let Some(session) = session {
+            if !self.resumed.contains(&session.instance) {
+                self.sessions.insert(session.instance.clone(), session.clone());
+            }
+        }
+        for event in events {
+            if self.resumed.contains(&event.instance) {
+                event.parent = None;
+                event.session_id = Some(event.instance.clone());
+            }
+            self.waits.observe(event, None, ctx.clock.monotonic_ms());
+        }
+    }
+
     /// One newline-free record. Content-bearing fields are skipped by serde.
     /// Bad records and unknown vocabulary produce counters, never parser text.
     pub fn decode_record(&mut self, stream: &mut RolloutStream, line: &[u8], ctx: &AdapterContext)
@@ -163,8 +179,7 @@ impl CodexAdapter {
     {
         let root = self.root_id(ctx);
         let mut events = decode::record(stream, line, ctx, &root, &mut self.diagnostics)?;
-        for event in &mut events { self.waits.observe(event, None, ctx.clock.monotonic_ms()); }
-        if let Some(session) = &stream.session { self.sessions.insert(session.instance.clone(), session.clone()); }
+        self.observe_rollout(stream.session.as_ref(), &mut events, ctx);
         Ok(events)
     }
 }
@@ -179,6 +194,17 @@ impl Adapter for CodexAdapter {
     fn map_hook(&mut self, body: &[u8], ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
         let root = self.root_id(ctx);
         let events = decode::hook(body, ctx, &root, &self.sessions, &mut self.waits, &mut self.diagnostics)?;
+        for e in events.iter().filter(|e| e.detail.as_ref().is_some_and(|d| d.resumed)) {
+            self.resumed.insert(e.instance.clone());
+            if let Some(session) = self.sessions.get_mut(&e.instance) {
+                session.parent = None;
+                session.session_id = e.instance.clone();
+            }
+            if let Some(session) = self.asked.get_mut(&e.instance) {
+                session.parent = None;
+                session.session_id = e.instance.clone();
+            }
+        }
         for e in events.iter().filter(|e| matches!(e.kind, EventKind::NeedsPermission | EventKind::NeedsAnswer)) {
             let waits = &self.waits;
             self.asked.retain(|id, _| waits.waiting().any(|w| w == id));
