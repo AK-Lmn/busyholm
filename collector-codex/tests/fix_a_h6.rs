@@ -118,6 +118,46 @@ fn an_explicit_resume_before_the_rollout_survives_a_restart_without_a_pending_al
     assert_eq!(rig.core.ledger().days.values().next().unwrap()[&Tool::Codex].sessions, 2);
 }
 fn child_log(kind: &str) -> Vec<u8> { envelope("event_msg", json!({"type": kind, "turn_id": TURN_RAW})) }
+
+#[test]
+fn resuming_a_parent_placeholder_counts_the_new_main_session_once() {
+    let mut rig = Rig::new();
+    rig.log(0, &parent_meta());
+    rig.hook(&serde_json::to_vec(&json!({
+        "hook_event_name": "PermissionRequest", "session_id": CHILD_RAW, "agent_id": "grandchild",
+    })).unwrap());
+    rig.hook(&serde_json::to_vec(&json!({
+        "hook_event_name": "PermissionRequest", "session_id": PARENT_RAW, "agent_id": CHILD_RAW,
+    })).unwrap());
+    rig.hook(&serde_json::to_vec(&json!({
+        "hook_event_name": "SessionStart", "session_id": CHILD_RAW, "source": "resume",
+    })).unwrap());
+    assert_eq!(rig.core.ledger().days.values().next().unwrap()[&Tool::Codex].sessions, 2);
+}
+
+#[test]
+fn repeated_starts_of_a_continuing_helper_keep_its_parent_and_session_count() {
+    for hook_before_rollout in [false, true] {
+        let mut rig = Rig::new();
+        rig.log(0, &parent_meta());
+        if !hook_before_rollout { rig.log(1, &child_meta()); }
+        let start = serde_json::to_vec(&json!({
+            "hook_event_name": "SessionStart", "session_id": CHILD_RAW, "source": "startup",
+        })).unwrap();
+        rig.hook(&start);
+        rig.hook(&start);
+        if hook_before_rollout {
+            let events = rig.adapter.decode_record(&mut rig.streams[1], &child_meta(), &rig.ctx).unwrap();
+            rig.core.rebuild(events).unwrap();
+        }
+        let child = rig.ctx.instance(Tool::Codex, CHILD_RAW);
+        let parent = rig.ctx.instance(Tool::Codex, PARENT_RAW);
+        let snapshot = rig.core.snapshot();
+        let agent = snapshot.agents.iter().find(|agent| agent.id == child).unwrap();
+        assert_eq!(agent.parent.as_ref(), Some(&parent), "hook_before_rollout={hook_before_rollout}");
+        assert_eq!(rig.core.ledger().days.values().next().unwrap()[&Tool::Codex].sessions, 1);
+    }
+}
 fn child_hook(kind: &str, with_turn: bool) -> Vec<u8> {
     let mut body = json!({"hook_event_name": kind, "session_id": CHILD_RAW});
     if with_turn { body["turn_id"] = json!(TURN_RAW); }

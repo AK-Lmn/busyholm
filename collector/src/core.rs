@@ -269,7 +269,7 @@ impl Collector {
             let was_child=i.view.parent.is_some()||i.view.session_id.as_ref().is_some_and(|id|id!=&e.instance);
             i.view.parent=None;i.view.session_id=e.session_id.clone();
             if live&&was_child&&i.main_session_at.is_none() {
-                self.ledger.count(e.agent,wall,Counter::Sessions);i.main_session_at=Some(wall);
+                self.ledger.count(e.agent,wall,Counter::Sessions);i.main_session_at=Some(wall);i.placeholder=false;
             }
             self.dirty|=was_child;
         }

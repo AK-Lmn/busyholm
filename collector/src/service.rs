@@ -201,7 +201,8 @@ pub fn run_service(
         roll_backup(&config.data_dir,clock.as_ref(),core.ledger(),&mut backed_up);
         let alerts=private_io::atomic_json(&pending_path,&core.pending_alerts());
         let record=private_io::atomic_json(&coverage_path,&core.coverage_record());
-        ledger.and(alerts).and(record)?;
+        let resumed=private_io::atomic_json(&resumed_path,core.resumed_sessions());
+        ledger.and(alerts).and(record).and(resumed)?;
         for o in outputs {let _=output(o);}
         let _=output(CollectorOutput::Ledger(core.ledger().clone()));
     }
