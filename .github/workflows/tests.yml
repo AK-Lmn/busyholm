@@ -93,9 +93,10 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
+            ~/.cargo/git
             target
             collector-codex/target
-          key: rust-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'collector-codex/Cargo.lock') }}
+          key: rust-v2-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'collector-codex/Cargo.lock') }}
       # Cargo goes by file times. This way changed code always counts as newer than the restored build.
       - name: Make the checked out files newer than the restored build
         run: git ls-files -z | xargs -0 touch -c
@@ -114,6 +115,7 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
+            ~/.cargo/git
             target
             collector-codex/target
           key: ${{ steps.cache.outputs.cache-primary-key }}
@@ -148,8 +150,9 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
+            ~/.cargo/git
             app/src-tauri/target
-          key: app-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('app/src-tauri/Cargo.lock', 'Cargo.lock', 'collector-codex/Cargo.lock') }}
+          key: app-v2-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('app/src-tauri/Cargo.lock', 'Cargo.lock', 'collector-codex/Cargo.lock') }}
       - name: Make the checked out files newer than the restored build
         run: git ls-files -z | xargs -0 touch -c
       - name: Run app script tests
@@ -168,6 +171,7 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
+            ~/.cargo/git
             app/src-tauri/target
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
@@ -208,10 +212,11 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
+            ~/.cargo/git
             target
             collector-codex/target
             app/src-tauri/target
-          key: windows-${{ matrix.part }}-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'collector-codex/Cargo.lock', 'app/src-tauri/Cargo.lock') }}
+          key: windows-v2-${{ matrix.part }}-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'collector-codex/Cargo.lock', 'app/src-tauri/Cargo.lock') }}
       - name: Make the checked out files newer than the restored build
         run: git ls-files -z | xargs -0 touch -c
       - name: Run npm tests
@@ -243,6 +248,7 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
+            ~/.cargo/git
             target
             collector-codex/target
             app/src-tauri/target
@@ -289,9 +295,10 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
+            ~/.cargo/git
             target
             app/src-tauri/target
-          key: desktop-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'collector-codex/Cargo.lock', 'app/src-tauri/Cargo.lock') }}
+          key: desktop-v2-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'collector-codex/Cargo.lock', 'app/src-tauri/Cargo.lock') }}
       - name: Make the checked out files newer than the restored build
         run: git ls-files -z | xargs -0 touch -c
       - name: Build the app
@@ -333,6 +340,7 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
+            ~/.cargo/git
             target
             app/src-tauri/target
           key: ${{ steps.cache.outputs.cache-primary-key }}
